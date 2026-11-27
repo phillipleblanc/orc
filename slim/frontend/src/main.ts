@@ -40,6 +40,7 @@ import { Sandboxes } from './sandbox/sandboxes.ts'
 import { sandboxService } from './sandbox/serve.ts'
 import { SessionStore } from './session-store.ts'
 import { PullRequestWatch } from './pull-requests/watch.ts'
+import { fetchAgyUsage } from './usage/agy.ts'
 import { fetchClaudeUsage } from './usage/claude.ts'
 import { fetchCodexUsage } from './usage/codex.ts'
 import { UsageService, type UsageRefresh } from './usage/service.ts'
@@ -146,6 +147,10 @@ const usage = new UsageService({
   codex: async () => {
     const env = await loginEnvironment()
     return fetchCodexUsage(env, resolveExecutable('codex', env))
+  },
+  agy: async () => {
+    const env = await loginEnvironment()
+    return fetchAgyUsage(env, resolveExecutable('agy', env))
   }
 })
 // Briefs, pull requests, usage and the host's files are for the owner: served on the local socket and to runtime-scope

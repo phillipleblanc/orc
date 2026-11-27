@@ -5,13 +5,15 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { fetchAgyUsage, parseAgyUsage } from '../src/usage/agy.ts'
 import { claudePlan, fetchClaudeUsage, keychainServices, parseClaudeUsage, readClaudeCredentials } from '../src/usage/claude.ts'
 import { codexPlan, fetchCodexUsage, parseCodexBackendUsage, parseCodexRateLimits } from '../src/usage/codex.ts'
 import { UsageService } from '../src/usage/service.ts'
 import { UsageError, UsageUnavailable, type ProviderUsage } from '../src/usage/types.ts'
 
 // No request leaves the machine: endpoints are local servers, sign-ins are written to temporary
-// directories, the Keychain is not read, and Codex is a script that speaks its app server's protocol.
+// directories, the Keychain is not read, Codex is a script that speaks its app server's protocol, and Antigravity is a
+// script that prints its usage.
 
 async function temporary(t: { after: (fn: () => Promise<void>) => void }): Promise<string> {
   const directory = await mkdtemp(join(tmpdir(), 'orc-usage-'))
@@ -165,6 +167,66 @@ test('Codex usage comes from its app server, else the ChatGPT endpoint, unless C
   assert.equal(backend.requests.length, 2)
 })
 
+// The shape of `agy usage --json`, trimmed: a group in use, and one whose limits have not started.
+const AGY_OUTPUT = {
+  conversation_id: '', status: 'SUCCESS', response: 'Gemini Models\tWeekly Limit Remaining\t68%\t2026-12-08T05:58:43Z\n',
+  command: {
+    name: 'usage',
+    data: {
+      groups: [
+        { name: 'Gemini Models', buckets: [
+          { id: 'gemini-weekly', name: 'Weekly Limit Remaining', window: 'weekly', remaining_fraction: 0.6774819493293762, reset_time: '2026-12-08T05:58:43Z' },
+          { id: 'gemini-5h', name: 'Five Hour Limit Remaining', window: '5h', remaining_fraction: 1, reset_time: '2026-12-03T04:14:09Z' }
+        ] },
+        { name: 'Claude and GPT models', buckets: [
+          { id: '3p-weekly', name: 'Weekly Limit Remaining', window: 'weekly', remaining_fraction: 1, reset_time: '1970-01-01T00:00:00Z' },
+          { id: '3p-5h', name: 'Five Hour Limit Remaining', window: '5h', remaining_fraction: 1, reset_time: '1970-01-01T00:00:00Z' }
+        ] }
+      ]
+    }
+  }
+}
+
+test('Antigravity usage names each group of models in use, session before weekly, from the share remaining', () => {
+  const windows = parseAgyUsage(AGY_OUTPUT)
+  assert.deepEqual(windows.map(({ usedPercent, ...window }) => window), [
+    { kind: 'session', label: 'Session', windowMinutes: 300, group: 'Gemini Models', resetsAt: Date.parse('2026-12-03T04:14:09Z') },
+    { kind: 'weekly', label: 'Weekly', windowMinutes: 10080, group: 'Gemini Models', resetsAt: Date.parse('2026-12-08T05:58:43Z') }
+  ])
+  assert.deepEqual(windows.map((window) => Math.round(window.usedPercent * 10) / 10), [0, 32.3])
+  // A group counts once any of its limits has started.
+  const started = structuredClone(AGY_OUTPUT)
+  started.command.data.groups[1].buckets[1] = { ...started.command.data.groups[1].buckets[1], remaining_fraction: 0.9, reset_time: '2026-12-03T09:00:00Z' }
+  assert.deepEqual(parseAgyUsage(started).slice(2).map((window) => [window.group, window.label, Math.round(window.usedPercent), window.resetsAt]),
+    [['Claude and GPT models', 'Session', 10, Date.parse('2026-12-03T09:00:00Z')], ['Claude and GPT models', 'Weekly', 0, null]])
+  assert.throws(() => parseAgyUsage({ status: 'ERROR' }), UsageError)
+})
+
+/** A stand-in for `agy`: prints its usage when run as Orc runs it, else fails as agy does. */
+async function fakeAgy(directory: string, mode: 'ok' | 'offline'): Promise<string> {
+  const path = join(directory, `agy-${mode}`)
+  await writeFile(path, `#!${process.execPath}
+if (${JSON.stringify(mode)} === 'offline' || process.argv.slice(2).join(' ') !== '--log-file /dev/null usage --json') {
+  console.error('Error: retrieving quota summary: failed to retrieve user quota summary: connection refused')
+  process.exit(1)
+}
+console.log(${JSON.stringify(JSON.stringify(AGY_OUTPUT))})
+`)
+  await chmod(path, 0o755)
+  return path
+}
+
+test('Antigravity usage is read from agy without leaving a log, unless agy is not installed', async (t) => {
+  const directory = await temporary(t)
+  const env = { ...process.env } as Record<string, string>
+  const usage = await fetchAgyUsage(env, await fakeAgy(directory, 'ok'), { now: () => 5 })
+  assert.deepEqual([usage.provider, usage.name, usage.status, usage.windows.map((window) => window.label), usage.updatedAt], ['agy', 'Antigravity', 'ok', ['Session', 'Weekly'], 5])
+  const offline = await fetchAgyUsage(env, await fakeAgy(directory, 'offline')).catch((error) => error)
+  assert.ok(offline instanceof UsageError)
+  assert.equal(offline.message, 'Antigravity could not read its usage: retrieving quota summary: failed to retrieve user quota summary: connection refused')
+  assert.ok(await fetchAgyUsage(env, null).catch((error) => error) instanceof UsageUnavailable)
+})
+
 test('usage is refetched once it is minutes old, backs off after failures, honors Retry-After unless forced, and keeps recent windows through failures', async () => {
   let now = 0
   let calls = 0
@@ -172,7 +234,8 @@ test('usage is refetched once it is minutes old, backs off after failures, honor
   const ok = (percent: number): ProviderUsage => ({ provider: 'claude', name: 'Claude', plan: 'Max 5x', windows: [{ kind: 'session', label: 'Session', usedPercent: percent, resetsAt: null, windowMinutes: 300 }], status: 'ok', error: null, updatedAt: now })
   const service = new UsageService({
     claude: () => { calls++; return next() },
-    codex: async () => { throw new UsageUnavailable('Codex is not signed in') }
+    codex: async () => { throw new UsageUnavailable('Codex is not signed in') },
+    agy: async () => { throw new UsageUnavailable('Antigravity is not installed') }
   }, () => now)
   const claude = async (refresh?: 'none' | 'stale' | 'force') => (await service.read(refresh)).find((usage) => usage.provider === 'claude')!
 
@@ -234,11 +297,11 @@ test('usage is refetched once it is minutes old, backs off after failures, honor
 
 test('an agent at 0% in every window is left out until it is used', async () => {
   let codex = [0.4, 0]
-  const usage = (provider: 'claude' | 'codex', percents: number[]): ProviderUsage => ({
+  const usage = (provider: 'claude' | 'codex' | 'agy', percents: number[]): ProviderUsage => ({
     provider, name: provider, plan: null, status: 'ok', error: null, updatedAt: 0,
     windows: percents.map((usedPercent, index) => ({ kind: index ? 'weekly' : 'session', label: String(index), usedPercent, resetsAt: null, windowMinutes: null }))
   })
-  const service = new UsageService({ claude: async () => usage('claude', [0, 3]), codex: async () => usage('codex', codex) })
+  const service = new UsageService({ claude: async () => usage('claude', [0, 3]), codex: async () => usage('codex', codex), agy: async () => usage('agy', [0, 0]) })
   assert.deepEqual((await service.read()).map((provider) => provider.provider), ['claude'])
   codex = [0, 0.6]
   assert.deepEqual((await service.read('force')).map((provider) => provider.provider), ['claude', 'codex'])

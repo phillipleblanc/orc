@@ -233,7 +233,7 @@ private struct UsageSummary: View {
                             .foregroundStyle(level == .critical ? .red : level == .high ? .orange : .primary)
                     }
                     .font(.callout)
-                    .help("\(provider.name) \(window.label): \(Int(window.usedPercent.rounded()))% used"
+                    .help("\(provider.name) \(window.title): \(Int(window.usedPercent.rounded()))% used"
                           + (window.resetsAt.map { ", resets in \(formatDuration($0.timeIntervalSinceNow))" } ?? ""))
                 }
             }

@@ -10,10 +10,14 @@ final class AgentUsageTests: XCTestCase {
             ["provider": "codex", "name": "Codex", "plan": NSNull(), "windows": [], "status": "unavailable", "error": "Codex is not signed in",
              "updatedAt": NSNull()],
             ["provider": "codex", "name": "Codex", "plan": "Pro", "resetCredits": 2, "status": "error", "error": "offline", "updatedAt": NSNull(),
-             "windows": [["kind": "weekly", "label": "Weekly", "usedPercent": 4, "resetsAt": 1_791_770_623_000, "windowMinutes": 10080]]]
+             "windows": [["kind": "weekly", "label": "Weekly", "usedPercent": 4, "resetsAt": 1_791_770_623_000, "windowMinutes": 10080]]],
+            ["provider": "agy", "name": "Antigravity", "plan": NSNull(), "status": "ok", "error": NSNull(), "updatedAt": 1_791_000_000_000,
+             "windows": [["kind": "session", "label": "Session", "group": "Gemini Models", "usedPercent": 0, "resetsAt": 1_791_003_600_000, "windowMinutes": 300],
+                         ["kind": "weekly", "label": "Weekly", "group": "Gemini Models", "usedPercent": 32.3, "resetsAt": 1_791_400_000_000, "windowMinutes": 10080],
+                         ["kind": "weekly", "label": "Weekly", "group": "Claude and GPT models", "usedPercent": 0, "resetsAt": NSNull(), "windowMinutes": 10080]]]
         ]]
         let usage = try AgentUsage.list(from: result)
-        XCTAssertEqual(usage.map(\.status), [.ok, .unavailable, .error])
+        XCTAssertEqual(usage.map(\.status), [.ok, .unavailable, .error, .ok])
         XCTAssertEqual(usage[0].plan, "Max 5x")
         XCTAssertEqual(usage[0].updatedAt, Date(timeIntervalSince1970: 1_791_000_000))
         XCTAssertEqual(usage[0].windows.map(\.label), ["Session", "Fable"])
@@ -23,6 +27,11 @@ final class AgentUsageTests: XCTestCase {
         XCTAssertEqual(usage[1].error, "Codex is not signed in")
         XCTAssertNil(usage[1].tightest)
         XCTAssertEqual(usage[2].resetCredits, 2)
+        // Windows of a group of models are named by the group, so the same label can recur.
+        XCTAssertNil(usage[0].windows[0].group)
+        XCTAssertEqual(usage[3].windows.map(\.title), ["Gemini Models Session", "Gemini Models Weekly", "Claude and GPT models Weekly"])
+        XCTAssertEqual(Set(usage[3].windows.map(\.id)).count, 3)
+        XCTAssertEqual(usage[3].tightest?.title, "Gemini Models Weekly")
         XCTAssertEqual(try AgentUsage.list(from: [:]), [])
     }
 

@@ -322,8 +322,9 @@ The frontend writes `orca-runtime.json` (runtime id, auth token, unix and WebSoc
   `terminal.list` reports it as `markedWaiting` until the agent next starts working, and starting the session again
   keeps it. `agent.*`, `wake.*` and `history.*` implement the agent commands. `orc.phone.*`, `orc.desktop.*` and `slim.pairing.*`
   issue and revoke access links, and `durable.chat` returns a durable agent's chat URL on 127.0.0.1; these are served
-  only here. `usage.read` reports Claude's and Codex's subscription usage with their sign-ins, `brief.*` serves
-  agents' status briefs written from their transcripts, and `pr.*` the pull requests Orc watches for them.
+  only here. `usage.read` reports Claude's, Codex's and Antigravity's subscription usage with their sign-ins,
+  `brief.*` serves agents' status briefs written from their transcripts, and `pr.*` the pull requests Orc watches for
+  them.
   `brief.dismiss` (`name`, `question`) drops a question its person marked read from the brief and keeps it, the
   latest only, so later briefs' prompts tell the model not to raise it again. `pr.unwatch` (`name`, `url`) unlinks a
   pull request from an agent and keeps it in the session's `pull-requests.json` as `unlinked`, which the brief's

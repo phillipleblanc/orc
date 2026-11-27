@@ -3,6 +3,8 @@ export type UsageWindow = {
   /** `session` (five hours), `weekly`, or `model` for a weekly limit on one model. */
   kind: 'session' | 'weekly' | 'model'
   label: string
+  /** The models the window limits, for an agent with separate limits for groups of models. */
+  group?: string
   /** 0 to 100. */
   usedPercent: number
   /** When the window resets, in Unix milliseconds. */
@@ -10,7 +12,7 @@ export type UsageWindow = {
   windowMinutes: number | null
 }
 
-export type UsageProvider = 'claude' | 'codex'
+export type UsageProvider = 'claude' | 'codex' | 'agy'
 
 export type ProviderUsage = {
   provider: UsageProvider

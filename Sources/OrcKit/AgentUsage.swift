@@ -8,18 +8,23 @@ public struct AgentUsage: Decodable, Equatable, Identifiable {
     public struct Window: Decodable, Equatable, Identifiable {
         public let kind: String
         public let label: String
+        /// The models the window limits, for an agent with separate limits for groups of models.
+        public let group: String?
         public let usedPercent: Double
         public let resetsAt: Date?
-        public var id: String { label }
+        public var id: String { title }
+        /// The label, after the group when there is one.
+        public var title: String { group.map { "\($0) \(label)" } ?? label }
 
-        public init(kind: String, label: String, usedPercent: Double, resetsAt: Date?) {
-            self.kind = kind; self.label = label; self.usedPercent = usedPercent; self.resetsAt = resetsAt
+        public init(kind: String, label: String, group: String? = nil, usedPercent: Double, resetsAt: Date?) {
+            self.kind = kind; self.label = label; self.group = group; self.usedPercent = usedPercent; self.resetsAt = resetsAt
         }
-        enum CodingKeys: String, CodingKey { case kind, label, usedPercent, resetsAt }
+        enum CodingKeys: String, CodingKey { case kind, label, group, usedPercent, resetsAt }
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             kind = try container.decode(String.self, forKey: .kind)
             label = try container.decode(String.self, forKey: .label)
+            group = try container.decodeIfPresent(String.self, forKey: .group)
             usedPercent = try container.decode(Double.self, forKey: .usedPercent)
             resetsAt = try container.decodeIfPresent(Double.self, forKey: .resetsAt).map { Date(timeIntervalSince1970: $0 / 1000) }
         }

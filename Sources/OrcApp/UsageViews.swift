@@ -70,7 +70,7 @@ struct UsageRings: View {
     /// Each agent's window closest to its limit, or why its usage is missing.
     var summary: String {
         model.visible.compactMap { usage in
-            usage.tightest.map { "\(usage.name) \($0.label) \(Int($0.usedPercent.rounded()))%" } ?? usage.error.map { "\(usage.name): \($0)" }
+            usage.tightest.map { "\(usage.name) \($0.title) \(Int($0.usedPercent.rounded()))%" } ?? usage.error.map { "\(usage.name): \($0)" }
         }.joined(separator: " · ")
     }
 }
@@ -137,7 +137,8 @@ struct UsageDetails: View {
     }
 }
 
-/// An agent's name and plan, then a row per window: its share used and the time until it resets.
+/// An agent's name and plan, then a row per window: its share used and the time until it resets. Windows of a group of
+/// models follow the group's name.
 struct ProviderUsageView: View {
     let usage: AgentUsage
     let now: Date
@@ -157,7 +158,12 @@ struct ProviderUsageView: View {
             if usage.windows.isEmpty {
                 Text(usage.error ?? "No usage reported").font(.caption).foregroundStyle(.secondary).lineLimit(3)
             }
-            ForEach(usage.windows) { UsageWindowRow(provider: usage.name, window: $0, now: now) }
+            ForEach(Array(usage.windows.enumerated()), id: \.element.id) { index, window in
+                if let group = window.group, index == 0 || usage.windows[index - 1].group != group {
+                    Text(group).font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
+                }
+                UsageWindowRow(provider: usage.name, window: window, now: now)
+            }
         }
     }
 
@@ -193,7 +199,7 @@ struct UsageWindowRow: View {
         }
         .help(help)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(provider) \(window.label): \(percent) percent used\(window.resetsAt == nil ? "" : ", resets in \(reset)")")
+        .accessibilityLabel("\(provider) \(window.title): \(percent) percent used\(window.resetsAt == nil ? "" : ", resets in \(reset)")")
     }
 
     private var color: Color {

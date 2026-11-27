@@ -9,8 +9,8 @@ const MAX_RETRY_MS = 15 * 60_000
 const KEEP_MS = 30 * 60_000
 const KEEP_RATE_LIMITED_MS = 24 * 60 * 60_000
 
-const PROVIDERS: UsageProvider[] = ['claude', 'codex']
-const NAMES: Record<UsageProvider, string> = { claude: 'Claude', codex: 'Codex' }
+const PROVIDERS: UsageProvider[] = ['claude', 'codex', 'agy']
+const NAMES: Record<UsageProvider, string> = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity' }
 
 /** Usage that shows 0% in every window. */
 function unused(usage: ProviderUsage): boolean {
