@@ -88,7 +88,8 @@ struct ProgramTile: View {
     init(program: String, size: CGFloat = 18) { self.program = program.lowercased(); self.size = size }
     init(session: Session, size: CGFloat = 18) { self.init(program: session.agentIdentity ?? session.programStatus?.app ?? "", size: size) }
 
-    private var color: Color {
+    /// The color of an agent or program, also used for its usage.
+    static func color(for program: String) -> Color {
         switch program {
         case "claude": return Color(red: 0.76, green: 0.37, blue: 0.24)
         case "codex": return Color(red: 0.06, green: 0.64, blue: 0.5)
@@ -114,7 +115,7 @@ struct ProgramTile: View {
 
     var body: some View {
         RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
-            .fill(color.gradient)
+            .fill(Self.color(for: program).gradient)
             .overlay { mark.foregroundStyle(.white) }
             .frame(width: size, height: size)
             .accessibilityHidden(true)

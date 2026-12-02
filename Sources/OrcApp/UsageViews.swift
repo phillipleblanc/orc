@@ -38,8 +38,8 @@ import OrcKit
     }
 }
 
-/// A ring for each agent, filled to its window closest to the limit, with that window's share. Clicking shows
-/// every window.
+/// A ring for each agent in its color, filled to its window closest to the limit, with that window's share: orange from
+/// 60%, red from 80%. Clicking shows every window.
 struct UsageRings: View {
     @ObservedObject var model: UsageModel
     @State private var showingDetails = false
@@ -50,9 +50,9 @@ struct UsageRings: View {
                 HStack(spacing: 8) {
                     ForEach(model.visible) { usage in
                         HStack(spacing: 4) {
-                            UsageRing(window: usage.tightest, failed: usage.status == .error)
+                            UsageRing(provider: usage.provider, window: usage.tightest, failed: usage.status == .error)
                             Text(usage.tightest.map { "\(Int($0.usedPercent.rounded()))%" } ?? "–")
-                                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                .font(.caption.monospacedDigit()).foregroundStyle(shareStyle(usage.tightest))
                         }
                     }
                 }
@@ -69,6 +69,14 @@ struct UsageRings: View {
         }
     }
 
+    private func shareStyle(_ window: AgentUsage.Window?) -> AnyShapeStyle {
+        switch UsageLevel(usedPercent: window?.usedPercent ?? 0) {
+        case .normal: return AnyShapeStyle(.secondary)
+        case .high: return AnyShapeStyle(.orange)
+        case .critical: return AnyShapeStyle(.red)
+        }
+    }
+
     /// Each agent's window closest to its limit, or why its usage is missing.
     var summary: String {
         model.visible.compactMap { usage in
@@ -77,26 +85,21 @@ struct UsageRings: View {
     }
 }
 
-/// A ring filled to a window's share used: orange from 60%, red from 80%, and orange while usage can't be fetched.
+/// A ring in its agent's color, filled to a window's share used, and faded while usage can't be fetched.
 struct UsageRing: View {
+    let provider: String
     let window: AgentUsage.Window?
     var failed = false
 
-    private var color: Color {
-        switch UsageLevel(usedPercent: window?.usedPercent ?? 0) {
-        case .normal: return failed ? .orange : Color.primary.opacity(0.75)
-        case .high: return .orange
-        case .critical: return .red
-        }
-    }
-
     var body: some View {
+        let color = ProgramTile.color(for: provider)
         ZStack {
-            Circle().stroke(failed && window == nil ? Color.orange : Color.primary.opacity(0.15), lineWidth: 2.5)
+            Circle().stroke(color.opacity(0.3), lineWidth: 2.5)
             Circle().trim(from: 0, to: min(1, (window?.usedPercent ?? 0) / 100))
                 .stroke(color, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
                 .rotationEffect(.degrees(-90))
         }
+        .opacity(failed ? 0.45 : 1)
         .frame(width: 13, height: 13)
         .padding(1)
         .accessibilityHidden(true)
