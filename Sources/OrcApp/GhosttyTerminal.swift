@@ -110,6 +110,14 @@ import OrcKit
                 DispatchQueue.main.async { if soft { GhosttyEngine.shared.applyConfig() } else { GhosttyEngine.shared.reload() } }
                 return true
             }
+            // Ghostty still notes in the terminal that its program exited.
+            if action.tag == GHOSTTY_ACTION_SHOW_CHILD_EXITED, target.tag == GHOSTTY_TARGET_SURFACE,
+               let surface = target.target.surface, let pointer = ghostty_surface_userdata(surface) {
+                let view = Unmanaged<GhosttyView>.fromOpaque(pointer).takeUnretainedValue()
+                let ran = action.action.child_exited.timetime_ms
+                DispatchQueue.main.async { [weak view] in view?.onExit?(ran) }
+                return false
+            }
             // Window-management actions belong to the session manager; the surface handles terminal actions.
             return action.tag == GHOSTTY_ACTION_SET_TITLE || action.tag == GHOSTTY_ACTION_PWD || action.tag == GHOSTTY_ACTION_CELL_SIZE
         }
@@ -215,15 +223,30 @@ import OrcKit
 /// immediate and keeps its scrollback, scroll position and selection. Only the shown terminal draws.
 @MainActor final class TerminalCache {
     static let limit = 10
+    /// An `orc attach` that exits sooner did not connect, and would fail again if started again.
+    static let reattachAfterMilliseconds: UInt64 = 1000
     let container = TerminalContainerView()
     private let makeTerminal: @MainActor (Session) -> GhosttyView
+    private let isRunning: @MainActor (Session) async -> Bool
     private var terminals: [String: GhosttyView] = [:]
     /// Session handles, most recently shown first.
     private var recent: [String] = []
 
     var handles: [String] { recent }
 
-    init(makeTerminal: @escaping @MainActor (Session) -> GhosttyView = { GhosttyView(session: $0) }) { self.makeTerminal = makeTerminal }
+    init(makeTerminal: @escaping @MainActor (Session) -> GhosttyView = { GhosttyView(session: $0) },
+         isRunning: @escaping @MainActor (Session) async -> Bool = TerminalCache.runs) {
+        self.makeTerminal = makeTerminal
+        self.isRunning = isRunning
+    }
+
+    /// Whether the runtime still runs the process `session` was attached to.
+    static func runs(_ session: Session) async -> Bool {
+        guard let listing = try? await SessionService().list() else { return false }
+        return listing.terminals.contains {
+            $0.handle == session.handle && $0.connected && (session.incarnationId == nil || $0.incarnationId == session.incarnationId)
+        }
+    }
 
     func terminal(for handle: String) -> GhosttyView? { terminals[handle] }
 
@@ -231,6 +254,10 @@ import OrcKit
         if let existing = terminals[session.handle], existing.isDetached { evict(session.handle) }
         let terminal = terminals[session.handle] ?? {
             let terminal = makeTerminal(session)
+            terminal.onExit = { [weak self, weak terminal] ran in
+                guard let self, let terminal else { return }
+                Task { await self.reattach(session, replacing: terminal, ran: ran) }
+            }
             terminals[session.handle] = terminal
             container.addSubview(terminal)
             return terminal
@@ -246,6 +273,16 @@ import OrcKit
     func keep(_ sessions: [Session]) {
         let handles = Set(sessions.map(\.handle))
         for handle in recent where !handles.contains(handle) { evict(handle) }
+    }
+
+    /// Starts a session's terminal again when its `orc attach` exited while the session still runs, as when
+    /// something killed it. A hidden terminal starts again when it is next shown.
+    private func reattach(_ session: Session, replacing terminal: GhosttyView, ran: UInt64) async {
+        guard ran >= Self.reattachAfterMilliseconds, terminals[session.handle] === terminal,
+              await isRunning(session), terminals[session.handle] === terminal else { return }
+        let shown = !terminal.isHidden
+        evict(session.handle)
+        if shown { show(session) }
     }
 
     private func evict(_ handle: String) {
@@ -298,6 +335,8 @@ struct TerminalHost: NSViewRepresentable {
     private let shellDirectory: String?
     /// Called when the terminal's program has exited.
     var onClose: (() -> Void)?
+    /// Called as soon as the terminal's program exits, with how long it ran in milliseconds.
+    var onExit: ((UInt64) -> Void)?
     fileprivate var hoveredLink: String?
     private var markdownPress: (event: NSEvent, link: MarkdownFileLink)?
     private var marked = NSAttributedString(string: "")
