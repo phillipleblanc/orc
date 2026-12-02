@@ -504,9 +504,13 @@ struct SessionWindow: View {
             .padding(.top, 1)
             HStack(spacing: 8) {
                 UsageRings(model: usage)
-                Text("\(model.sessions.count) session\(model.sessions.count == 1 ? "" : "s")" + (HostSelection.current.map { " on \($0.name)" } ?? ""))
-                    .font(.caption).foregroundStyle(.secondary)
-                Spacer()
+                // The count is left out when the usage rings leave no room for it.
+                ViewThatFits(in: .horizontal) {
+                    Text("\(model.sessions.count) session\(model.sessions.count == 1 ? "" : "s")" + (HostSelection.current.map { " on \($0.name)" } ?? ""))
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Color.clear.frame(width: 0, height: 0)
+                }
+                Spacer(minLength: 0)
                 if !model.closed.isEmpty { RecentlyClosedButton(model: model) }
                 if HostSelection.current == nil {
                     ChromeButton(title: "Pair a Phone or Computer", systemImage: "laptopcomputer.and.iphone") { model.showPairDevice = true }

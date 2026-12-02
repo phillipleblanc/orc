@@ -56,6 +56,8 @@ struct UsageRings: View {
                         }
                     }
                 }
+                // Shares never wrap; what is beside the rings gives way.
+                .fixedSize()
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
