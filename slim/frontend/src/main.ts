@@ -154,7 +154,7 @@ const usage = new UsageService({
   }
 })
 // Briefs, pull requests, usage and the host's files are for the owner: served on the local socket and to runtime-scope
-// devices, never to phones.
+// devices. Phones get only what `mobileHandlers` lists.
 const ownerHandlers: Handlers = {
   ...hostDataHandlers({ store, catalog, projects }),
   ...orderHandlers(order),
@@ -224,8 +224,8 @@ const websocket = new WebSocketRpcServer({
   port: Number(values.port ?? DEFAULT_PORT), keypair, devices, runtimeId, handlers, streaming,
   ownerHandlers,
   mobileMethods: MOBILE_METHODS,
-  // Only the Orca mobile app has a chat view; its page shows agents' status briefs.
-  mobileHandlers: { ...nativeChat.handlers, 'brief.list': ownerHandlers['brief.list'] },
+  // Only the Orca mobile app has a chat view; its page shows agents' status briefs and clears the questions they ask.
+  mobileHandlers: { ...nativeChat.handlers, 'brief.list': ownerHandlers['brief.list'], 'brief.dismiss': ownerHandlers['brief.dismiss'] },
   mobileStreaming: nativeChat.streaming,
   log
 })

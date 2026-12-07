@@ -334,7 +334,7 @@ The frontend writes `orca-runtime.json` (runtime id, auth token, unix and WebSoc
   `terminal.multiplex`, `terminal.subscribe`, `session.tabs.subscribe`, `runtime.clientEvents.subscribe` and
   `durable.subscribe`.
   `usage.read`, `brief.*` and `pr.*` go to runtime-scope devices only (capability
-  `orc.owner-methods.v1`), except `brief.list`, which phones get too; `nativeChat.*` goes to mobile devices only. Every streamed reply carries
+  `orc.owner-methods.v1`), except `brief.list` and `brief.dismiss`, which phones get too; `nativeChat.*` goes to mobile devices only. Every streamed reply carries
   `streaming: true` and a stream ends with `{type: "end"}`.
 - **Launching:** Orc runs `Orc.app/Contents/Resources/Runtime/orc-runtime --profile DIR` (or
   `ORC_RUNTIME_EXECUTABLE`) when no frontend serves the profile. `orc-runtime` starts this frontend on

@@ -14,6 +14,8 @@ type Status = 'needs-you' | 'working' | 'idle' | 'ended'
 type Session = {
   name: string; handle: string; project: string; agent: string | null; status: Status; connected: boolean
   headline: string; now: string; question: string | null
+  /** The question is its brief's, which its person can clear. */
+  clearable: boolean
   /** What a program in the session says it is doing, with OSC 7501. */
   program: string | null
 }
@@ -41,6 +43,11 @@ let chatName = ''
 /** A durable agent's screen shows its chat, or else its terminal. */
 let chatShown = true
 let backClaimed = false
+/** The latest refresh; an earlier one that answers later is out of date. */
+let refreshes = 0
+/** Sessions whose question is being cleared, and the question each last failed to clear with why. */
+const clearing = new Set<string>()
+const clearFailures = new Map<string, { question: string; message: string }>()
 
 if (!bridge) {
   app.replaceChildren(screenMessage('Open this in the Orca app', 'This page is how the Orca phone app shows Orc. Pair your phone with Orc, then open your computer in the app.'))
@@ -112,6 +119,7 @@ function claimBack(): void {
 async function refresh(): Promise<void> {
   window.clearTimeout(pollTimer)
   if (!init) return
+  const generation = ++refreshes
   try {
     const [terminals, agents, briefs, repos] = await Promise.all([
       bridge!.request<{ terminals: TerminalRow[] }>('terminal.list', {}),
@@ -119,9 +127,11 @@ async function refresh(): Promise<void> {
       bridge!.request<{ briefs: BriefRow[] }>('brief.list').catch(() => ({ briefs: [] })),
       bridge!.request<{ repos: RepoRow[] }>('repo.list').catch(() => ({ repos: [] }))
     ])
+    if (generation !== refreshes) return
     sessions = describe(terminals.terminals, agents.agents, briefs.briefs, repos.repos)
     loadError = null
   } catch (error) {
+    if (generation !== refreshes) return
     loadError = error instanceof BridgeError ? error.message : String(error)
   }
   update()
@@ -138,9 +148,10 @@ function describe(terminals: TerminalRow[], agents: AgentRow[], briefs: BriefRow
     const brief = record?.brief ?? null
     // A brief's question counts only if it was written after the agent last changed state, so an answered one does not linger.
     const asks = brief?.needsYou && agent && (record?.generatedAt ?? 0) >= agent.since ? brief.needsYou : null
+    const permission = agent?.state === 'permission'
     const program = row.programStatus?.state
     const status: Status = !row.connected ? 'ended'
-      : agent?.state === 'permission' || program === 'blocked' ? 'needs-you'
+      : permission || program === 'blocked' ? 'needs-you'
       : agent?.state === 'working' || program === 'working' ? 'working'
       : asks ? 'needs-you' : 'idle'
     const repoId = row.worktreeId.split('::')[0]
@@ -149,7 +160,8 @@ function describe(terminals: TerminalRow[], agents: AgentRow[], briefs: BriefRow
       project: repoId === 'local' ? folderName(row.worktreePath) : repoName.get(repoId) ?? folderName(row.worktreePath),
       agent: agent?.agent ?? row.agentIdentity,
       headline: brief?.headline ?? '', now: brief?.now ?? '',
-      question: agent?.state === 'permission' ? 'Waiting for your permission' : asks,
+      question: permission ? 'Waiting for your permission' : asks,
+      clearable: !permission && asks !== null,
       program: row.programStatus ? programText(row.programStatus) : null
     }
   })
@@ -264,7 +276,40 @@ function sessionRow(session: Session): HTMLElement {
       el('span', { class: 'row-title' }, el('span', { class: 'name' }, session.name), session.agent ? el('span', { class: 'badge' }, session.agent) : null),
       el('span', { class: 'row-detail' }, detail)))
   row.addEventListener('click', () => open(session.name))
-  return row
+  if (!session.clearable) return row
+  // A button cannot hold another, so Clear sits over the row's corner.
+  return el('div', { class: 'row-item' }, row, clearButton(session), clearError(session))
+}
+
+function clearButton(session: Session): HTMLElement {
+  const busy = clearing.has(session.name)
+  const button = el('button', { type: 'button', class: 'clear', 'aria-label': `Clear ${session.name}’s question` }, busy ? 'Clearing…' : 'Clear') as HTMLButtonElement
+  button.disabled = busy
+  button.addEventListener('click', () => void clearQuestion(session))
+  return button
+}
+
+function clearError(session: Session): HTMLElement | null {
+  const failure = clearFailures.get(session.name)
+  return failure && failure.question === session.question ? el('p', { class: 'clear-error' }, `Could not clear the question: ${failure.message}`) : null
+}
+
+/** Marks a brief's question read, as Orc's Session Overview does: the brief drops it, and later briefs do not ask it again. */
+async function clearQuestion(session: Session): Promise<void> {
+  const question = session.question
+  if (!question || clearing.has(session.name)) return
+  clearing.add(session.name)
+  clearFailures.delete(session.name)
+  update()
+  try {
+    await bridge!.request('brief.dismiss', { name: session.name, question })
+    await refresh()
+  } catch (failure) {
+    clearFailures.set(session.name, { question, message: failure instanceof Error ? failure.message : String(failure) })
+  } finally {
+    clearing.delete(session.name)
+    update()
+  }
 }
 
 function sessionScreen(name: string): HTMLElement {
@@ -335,7 +380,8 @@ function fillSession(screen: HTMLElement, session: Session | undefined): void {
   }
   subtitle.textContent = [session.agent, session.question ? STATUS_TEXT[session.status] : session.program ?? STATUS_TEXT[session.status]].filter(Boolean).join(' · ')
   screen.dataset.status = session.status
-  const items = [session.question ? el('p', { class: 'question' }, session.question) : null,
+  const items = [session.question ? el('div', { class: 'question' }, el('p', {}, session.question), session.clearable ? clearButton(session) : null) : null,
+    session.clearable ? clearError(session) : null,
     session.headline ? el('p', { class: 'headline' }, session.headline) : null,
     session.now ? el('p', { class: 'now' }, session.now) : null].filter((item): item is HTMLElement => item !== null)
   brief.hidden = items.length === 0

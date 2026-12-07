@@ -28,6 +28,7 @@ export const MOBILE_METHODS = new Set([
   'agent.list',
   'agent.send',
   'brief.list',
+  'brief.dismiss',
   'durable.subscribe',
   'durable.request',
   'durable.renew',
