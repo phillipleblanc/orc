@@ -31,10 +31,7 @@ import OrcKit
                     Button("Session Overview") { openWindow(id: "overview") }
                         .keyboardShortcut("o", modifiers: [.command, .shift])
                     Button("Add Project…") { model.revealWindow?(); model.showProject = true }
-                    // Pairing is administered on the Mac whose runtime it is.
-                    if HostSelection.current == nil {
-                        Button("Pair Device…") { model.revealWindow?(); model.showPairDevice = true }
-                    }
+                    Button("Devices…") { model.revealWindow?(); model.devicesPane = .list }
                     Button("Refresh Sessions") { Task { await model.refresh() } }.keyboardShortcut("r")
                     Button("Reopen Closed Session") { model.revealWindow?(); Task { try? await model.reopenLatest() } }
                         .keyboardShortcut("t", modifiers: [.command, .shift]).disabled(model.closed.isEmpty)
@@ -53,7 +50,7 @@ import OrcKit
                     }
                     .pickerStyle(.inline)
                     Divider()
-                    Button("Connect to a Mac…") { model.revealWindow?(); model.showConnectHost = true }
+                    Button("Connect to a Mac…") { model.revealWindow?(); model.devicesPane = .connect }
                 }
             }
         Window("Session Overview", id: "overview") { SessionOverviewView(model: model, briefs: briefs, usage: usage, agents: overviewAgents) }
@@ -88,8 +85,8 @@ import OrcKit
     @Published private(set) var mutes = SessionMutes()
     @Published var showCreate = false
     @Published var showProject = false
-    @Published var showPairDevice = false
-    @Published var showConnectHost = false
+    /// The Devices sheet, open on this pane.
+    @Published var devicesPane: DevicesView.Pane?
     @Published var showOpen = false
     @Published var connected = false
     @Published var loading = false
@@ -424,8 +421,7 @@ struct SessionWindow: View {
         .background(TerminalWindowBackground(engine: ghostty, showingTerminal: showsTerminal).allowsHitTesting(false).accessibilityHidden(true))
         .sheet(isPresented: $model.showCreate) { CreateSessionView(model: model) }
         .sheet(isPresented: $model.showProject) { AddProjectView(model: model) }
-        .sheet(isPresented: $model.showPairDevice) { PairDeviceView() }
-        .sheet(isPresented: $model.showConnectHost) { ConnectHostView() }
+        .sheet(item: $model.devicesPane) { DevicesView(pane: $0, theme: GhosttyEngine.shared.theme) }
         .sheet(item: $creatingChildOf) { CreateSessionView(model: model, parent: $0) }
         .sheet(item: $renamingSession) { RenameSessionView(model: model, session: $0) }
         .alert("Close “\(closingSession?.name ?? "")”?", isPresented: Binding(get: { closingSession != nil }, set: { if !$0 { closingSession = nil } }),
@@ -512,9 +508,7 @@ struct SessionWindow: View {
                 }
                 Spacer(minLength: 0)
                 if !model.closed.isEmpty { RecentlyClosedButton(model: model) }
-                if HostSelection.current == nil {
-                    ChromeButton(title: "Pair a Phone or Computer", systemImage: "laptopcomputer.and.iphone") { model.showPairDevice = true }
-                }
+                ChromeButton(title: "Devices", systemImage: "laptopcomputer.and.iphone") { model.devicesPane = .list }
             }.padding(.horizontal, 12).padding(.vertical, 8)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -68,6 +68,6 @@ final class RemoteHostsTests: XCTestCase {
         do {
             _ = try await RemoteHosts.verify(link: "https://example.com", name: "x")
             XCTFail("a link that is not Orc's was accepted")
-        } catch { XCTAssertTrue(error.localizedDescription.contains("Pair Device"), error.localizedDescription) }
+        } catch { XCTAssertTrue(error.localizedDescription.contains("Pair a Computer"), error.localizedDescription) }
     }
 }

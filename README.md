@@ -32,7 +32,7 @@ Orc keeps every agent and shell you run in one window. Sessions run in a backgro
 - **Agents that work together.** Agents spawn, message and wait for each other by name, schedule wake-ups for themselves, and notify you when they have something to report.
 - **Pull request follow-up.** Orc watches the pull requests your agents open and tells them about failed checks, review comments and merge conflicts.
 - **A CLI for everything.** `orc` creates, attaches to and manages the same sessions from any terminal.
-- **Your phone, too.** Pair the Orca mobile app to watch and type into sessions over your local network or Tailscale.
+- **Your phone, too.** Pair the Orca mobile app to watch and type into sessions over your local network, Tailscale or a relay host.
 - **Another Mac, too.** Pair one Mac to another and show its sessions there, terminals, agents and chats included, from the Host menu.
 
 ### Session Overview

@@ -38,10 +38,11 @@ export function phonePairingHandlers(options: { runtimeId: string; devices: Devi
     'orc.phone.status': () => {
       const interfaces = reachableAddresses()
       const preferred = interfaces.find((entry) => isTailscale(entry.address)) ?? interfaces[0]
+      const connected = websocket.connectedDevices()
       return reply({
         interfaces,
         defaultAddress: preferred?.address ?? null,
-        devices: phones().map(({ deviceId, name, pairedAt, lastSeenAt }) => ({ deviceId, name, pairedAt, lastSeenAt }))
+        devices: phones().map(({ deviceId, name, pairedAt, lastSeenAt }) => ({ deviceId, name, pairedAt, lastSeenAt, connected: connected.has(deviceId) }))
       })
     },
 

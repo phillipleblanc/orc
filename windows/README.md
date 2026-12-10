@@ -43,7 +43,7 @@ pairing and settings.
 ## Pair with a host
 
 The app opens on its Host page when nothing is paired; later, click the host under **Sessions**. On the Mac, choose
-**Pair Device…** in Orc, then **Computer**, name it after this PC and **Copy Link**, or run the command the page shows,
+**File › Devices…** in Orc, then **Pair › Pair a Computer…**, name it after this PC and **Copy Link**, or run the command the page shows,
 `orc pair-computer --name PC-NAME --link` ([docs/computers.md](../docs/computers.md)). Either issues a runtime-scope
 grant named after this PC and prints an `orca://pair` link to the Mac's local name (`NAME.local`), which keeps working
 when its address changes; the app looks that name up with multicast DNS when Windows does not. Paste the link into
@@ -75,7 +75,7 @@ orcspike endpoint ws://NEW_IP:6768                # follow a new DHCP lease; the
 The host is saved in `%LOCALAPPDATA%\Orc\host.json` with its device token encrypted for the Windows user (DPAPI).
 `ORC_WINDOWS_DIR` selects another directory.
 
-To revoke a PC's access on the Mac, use **Computer Access** in Orc's **Pair Device…** sheet, or `orc computers` and
+To revoke a PC's access on the Mac, use the **···** menu beside it in Orc's **Devices** sheet, or `orc computers` and
 `orc computers revoke DEVICE_ID`. Grants are named after the PC; those from before the Host page are named "Windows PC".
 
 ## Terminals

@@ -6,6 +6,7 @@ public struct PhoneDevice: Codable, Identifiable {
     public let name: String
     public let pairedAt: Double
     public let lastSeenAt: Double
+    public let connected: Bool
     public var id: String { deviceId }
     public var isPaired: Bool { lastSeenAt > 0 }
 }

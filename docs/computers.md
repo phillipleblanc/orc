@@ -2,7 +2,7 @@
 
 Orc on another Mac, or [Orc for Windows](../windows/README.md) (experimental), views and drives this Mac's sessions from another computer on the network.
 
-In Orc, choose **Pair Device…** from the menu or click the devices icon below the session list, then **Computer**. Name the computer and choose how it reaches this Mac: the Mac's local name (`NAME.local`), which keeps working when its address changes, or one of its LAN or Tailscale addresses. **Copy Link** copies a private pairing link; paste it into the other computer's Orc.
+In Orc, choose **File › Devices…** or click the devices icon below the session list, then **Pair › Pair a Computer…**. Name the computer and choose how it reaches this Mac: the Mac's local name (`NAME.local`), which keeps working when its address changes, or one of its LAN or Tailscale addresses. **Copy Link** copies a private pairing link; paste it into the other computer's Orc.
 
 ## View from another Mac
 
@@ -13,7 +13,7 @@ In Orc on the other Mac, choose **Host › Connect to a Mac…**, paste the link
 - **Add Project…** browses that Mac's home folder, and Settings changes its New Session defaults.
 - Pairing other devices is done on that Mac itself.
 
-This Mac's own sessions keep running meanwhile; choose **This Mac** to show them again. **Connect to a Mac…** also lists the paired Macs and forgets one. Forgetting a Mac removes its link from this Mac; revoke its access on that Mac too. From a terminal, `orc attach NAME --host HOST` attaches to a session on a paired Mac.
+This Mac's own sessions keep running meanwhile; choose **This Mac** to show them again. The **Devices** sheet lists the paired Macs under **Macs this Mac shows**, shows one, and forgets one from its **···** menu. Forgetting a Mac removes its link from this Mac; revoke its access on that Mac too. From a terminal, `orc attach NAME --host HOST` attaches to a session on a paired Mac.
 
 ```sh
 orc pair-computer --name EPYC-WINDOWS                # The link and steps, at this Mac's local name
@@ -23,7 +23,7 @@ orc computers                                        # Addresses, paired compute
 orc computers revoke DEVICE_ID                       # Disconnect and revoke that computer
 ```
 
-The link gives full control of this Mac's sessions: a paired computer can do whatever Orc can, except pair or revoke devices. Keep it private. Pairing a computer again under the same name reuses its unused link; once a computer has connected, pairing it again issues a new grant. **Computer Access** in the same sheet lists paired computers, whether each is connected and when it was last seen, and revokes them. `pair-computer` and `computers` accept `--json`.
+The link gives full control of this Mac's sessions: a paired computer can do whatever Orc can, except pair or revoke devices. Keep it private. Pairing a computer again under the same name reuses its unused link; once a computer has connected, pairing it again issues a new grant. The **Devices** sheet lists paired computers by when each last connected, and revokes them. `pair-computer` and `computers` accept `--json`.
 
 A session open on both computers takes the size of the screen you are using; see [The Orc app](app.md#main-window).
 

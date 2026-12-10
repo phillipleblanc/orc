@@ -39,7 +39,9 @@ test('phones pair over a LAN address, keep their grant across restarts, and lose
   assert.ok((await phone.request('status.get')).runtimeId)
   await assert.rejects(phone.request('orc.phone.status'), { code: 'forbidden' })
   await assert.rejects(phone.request('slim.pairing.create', { scope: 'runtime' }), { code: 'forbidden' })
+  assert.equal((await frontend.rpc('orc.phone.status')).devices[0].connected, true)
   phone.close()
+  await until(async () => (await frontend.rpc('orc.phone.status')).devices[0].connected === false, 2000, 'the phone shown as disconnected')
   const [seen] = (await frontend.rpc('orc.phone.status')).devices
   assert.ok(seen.lastSeenAt > 0, 'the grant is marked as used')
 

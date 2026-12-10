@@ -33,7 +33,7 @@ public sealed partial class HostsPage : UserControl
     {
         InitializeComponent();
         var name = Environment.MachineName;
-        PairStep.Text = $"1. In Orc on the Mac, choose Pair Device…, then Computer. Name it {name} and select Copy Link. Or run this in Terminal on the host:";
+        PairStep.Text = $"1. In Orc on the Mac, choose File › Devices…, then Pair a Computer… from the Pair menu. Name it {name} and select Copy Link. Or run this in Terminal on the host:";
         CommandText.Text = HostPairing.HostCommand(name);
         LegacyCommandText.Text = HostPairing.LegacyHostCommand(name);
     }
@@ -206,7 +206,7 @@ public sealed partial class HostsPage : UserControl
         {
             Title = $"Forget {pairing.EndpointUri.Host}?",
             Content = "This PC stops showing its sessions and deletes its pairing. The sessions keep running on the host. "
-                + "To take this PC's access away on the host too, revoke it in Orc under Pair Device… › Computer Access, or with orc computers revoke.",
+                + "To take this PC's access away on the host too, revoke it in Orc's Devices sheet, or with orc computers revoke.",
             PrimaryButtonText = "Forget Host", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Close
         });
         if (result == ContentDialogResult.Primary) ForgetRequested?.Invoke();

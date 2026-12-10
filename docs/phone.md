@@ -8,7 +8,7 @@ The app shows Orc's screens. The first lists your sessions by project, with the 
 
 ## Pair
 
-In Orc, choose **Pair Device…** from the menu or click the devices icon below the session list, then **Phone**. Select your Mac's LAN or Tailscale address and click **Generate QR Code**. On the same Wi-Fi or Tailscale network, open the Orca mobile app, choose **Pair**, and scan the code. **Copy Link** provides the alternative paste-pair flow.
+In Orc, choose **File › Devices…** or click the devices icon below the session list, then **Pair › Pair a Phone…**. Choose how the phone reaches this Mac: **On this network**, at one of the Mac's LAN or Tailscale addresses, or **Through a relay**, a host that forwards Orc's port to the Mac, for a phone that can't reach the Mac itself. Click **Show QR Code**, then open the Orca mobile app, choose **Pair**, and scan the code. **Copy Link** provides the alternative paste-pair flow.
 
 ```sh
 orc pair-phone                         # QR code, preferring Tailscale when available
@@ -20,7 +20,7 @@ orc pair-phone --rotate                # Replace the unused code; paired phones 
 orc phones revoke DEVICE_ID            # Disconnect and revoke that phone
 ```
 
-`pair-phone` and `phones` accept `--json` for automation. Pairing output contains a credential; keep it private. Reopening pairing reuses an unused grant, while pairing another phone after a successful connection creates a separate grant. The app displays paired and pending grants under **Phone Access** and can revoke either. Creating, replacing, and revoking phone grants leave running sessions and Orc's local access intact. Grants persist across runtime restarts.
+`pair-phone` and `phones` accept `--json` for automation. Pairing output contains a credential; keep it private. Reopening pairing reuses an unused grant, while pairing another phone after a successful connection creates a separate grant. The **Devices** sheet lists phones with the computers that use this Mac, by when each last connected: connected now, seen this month, not seen in 30 days, and waiting to pair. Revoke a phone from its **···** menu or by right-clicking it, every device unseen for 30 days with the button beside that group, or an unused code with **Discard**. Creating, replacing, and revoking phone grants leave running sessions and Orc's local access intact. Grants persist across runtime restarts.
 
 The runtime listens on port 6768 on every interface. Pairing does not use Orca Relay; both devices need a reachable private network path and the Mac must remain awake. Push notifications to the phone are not supported.
 

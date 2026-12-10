@@ -72,7 +72,7 @@ public enum RemoteHosts {
     @MainActor public static func verify(link: String, name: String) async throws -> RemoteHost {
         let pairing: Pairing
         do { pairing = try Pairing.parse(link) } catch {
-            throw OrcError("That is not a link from Pair Device… › Computer on the other Mac.")
+            throw OrcError("That is not a link from Devices… › Pair a Computer… on the other Mac.")
         }
         let host = RemoteHost(id: UUID().uuidString, name: name, endpoint: pairing.endpoint,
                               publicKeyB64: pairing.publicKeyB64, deviceToken: pairing.deviceToken)
