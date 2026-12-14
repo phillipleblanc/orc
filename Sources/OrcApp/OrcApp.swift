@@ -545,9 +545,9 @@ struct SessionWindow: View {
             }
             Spacer(minLength: 0)
             if let selected {
-                // A quick terminal is a shell on this Mac, in the session's folder.
+                // A quick terminal is a shell in the session's folder, on the session's host.
                 ChromeButton(title: "Quick Terminal", systemImage: "terminal", shortcut: "⌘J") { openQuickTerminal(toggle: false) }
-                    .disabled(!showsTerminal || selected.host != nil)
+                    .disabled(!showsTerminal)
                     .accessibilityIdentifier("quick-terminal")
             }
         }
@@ -632,7 +632,7 @@ struct SessionWindow: View {
     /// Opens the selected session's quick terminal, or gives it the keyboard; with `toggle`, a quick terminal that has
     /// the keyboard gives it back to the session's own terminal.
     private func openQuickTerminal(toggle: Bool) {
-        guard let selected, showsTerminal, selected.host == nil else { return }
+        guard let selected, showsTerminal else { return }
         guard let terminal = quickTerminals.terminal(for: selected.handle) else { quickTerminals.open(selected); return }
         if toggle, terminal.window?.firstResponder === terminal { focusAgent() } else { terminal.window?.makeFirstResponder(terminal) }
     }

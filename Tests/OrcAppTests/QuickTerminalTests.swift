@@ -4,10 +4,11 @@ import OrcKit
 @testable import OrcApp
 
 final class QuickTerminalTests: XCTestCase {
-    private func session(_ name: String, cwd: String? = nil) throws -> Session {
+    private func session(_ name: String, cwd: String? = nil, host: String? = nil) throws -> Session {
         var fields: [String: Any] = ["handle": "term-" + name, "title": name, "worktreeId": "fixture", "worktreePath": "/tmp",
                                      "connected": true, "writable": true]
         if let cwd { fields["cwd"] = cwd }
+        if let host { fields["host"] = host }
         return try decode(fields)
     }
 
@@ -69,6 +70,60 @@ final class QuickTerminalTests: XCTestCase {
         let deadline = Date().addingTimeInterval(10)
         while quick.terminal(for: agent.handle) != nil, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
         XCTAssertNil(quick.terminal(for: agent.handle), "the shell exited, so its quick terminal closed")
+        let started = try String(contentsOf: marker, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        let real = try XCTUnwrap(realpath(folder.path, nil))
+        defer { free(real) }
+        XCTAssertEqual(started, String(cString: real))
+    }
+
+    /// For a session on another host, the quick terminal runs `ssh HOST`, here a script on PATH that runs the remote
+    /// command as sshd does: through the login shell, with SHELL naming it. The shell starts in the session's folder and
+    /// its exit closes the quick terminal; an ssh that fails keeps it open to show why.
+    @MainActor func testASessionOnAnotherHostGetsSshToThatHostInTheSessionsFolder() throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("orc-quick-ssh-" + UUID().uuidString)
+        let folder = root.appendingPathComponent("agent's folder")
+        let bin = root.appendingPathComponent("bin")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let marker = root.appendingPathComponent("pwd"), failed = root.appendingPathComponent("failed")
+        let shell = root.appendingPathComponent("shell")
+        try Data("#!/bin/sh\n[ \"$1\" = -l ] && pwd -P > \(shellQuote(marker.path))\n".utf8).write(to: shell)
+        try Data("""
+        #!/bin/sh
+        [ "$1" = -t ] || exit 2
+        if [ "$2" = offline ]; then echo "ssh: connect to host offline port 22: Operation timed out" >&2; touch \(shellQuote(failed.path)); exit 255; fi
+        [ "$2" = zephyrus ] && SHELL=\(shellQuote(shell.path)) exec /bin/sh -c "$3"
+
+        """.utf8).write(to: bin.appendingPathComponent("ssh"))
+        for script in [shell, bin.appendingPathComponent("ssh")] {
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        }
+        let path = ProcessInfo.processInfo.environment["PATH"]
+        setenv("PATH", bin.path + ":" + (path ?? "/usr/bin:/bin"), 1)
+        defer { if let path { setenv("PATH", path, 1) } else { unsetenv("PATH") } }
+
+        let quick = QuickTerminals()
+        let agent = try session("agent", cwd: folder.path, host: "zephyrus"), away = try session("away", host: "offline")
+        var windows: [NSWindow] = []
+        defer { quick.keep([]); windows.forEach { $0.close() } }
+        for session in [agent, away] {
+            quick.open(session)
+            let window = NSWindow(contentRect: NSRect(x: 150, y: 150, width: 600, height: 360), styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = try XCTUnwrap(quick.terminal(for: session.handle))
+            window.orderFront(nil)
+            windows.append(window)
+        }
+
+        let deadline = Date().addingTimeInterval(10)
+        while quick.terminal(for: agent.handle) != nil || !FileManager.default.fileExists(atPath: failed.path), Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        XCTAssertNil(quick.terminal(for: agent.handle), "the remote shell exited, so its quick terminal closed")
+        XCTAssertNotNil(quick.terminal(for: away.handle), "ssh failed, so its quick terminal stays to show why")
         let started = try String(contentsOf: marker, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
         let real = try XCTUnwrap(realpath(folder.path, nil))
         defer { free(real) }

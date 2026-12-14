@@ -3,8 +3,9 @@ import SwiftUI
 import OrcKit
 
 /// The sessions' quick terminals. A session's quick terminal is the user's shell, started in the session's folder, in a
-/// panel over the session's terminal that can be moved and resized. A session has at most one. It keeps running,
-/// hidden, while another session shows, and ends when it is closed, its shell exits, its session ends or Orc quits.
+/// panel over the session's terminal that can be moved and resized; for a session on another host of the group, it is
+/// `ssh HOST`. A session has at most one. It keeps running, hidden, while another session shows, and ends when it is
+/// closed, its shell exits, its session ends or Orc quits.
 @MainActor final class QuickTerminals: ObservableObject {
     struct Panel {
         let terminal: GhosttyView
@@ -16,8 +17,21 @@ import OrcKit
     @Published private(set) var panels: [String: Panel] = [:]
     private let makeTerminal: @MainActor (Session) -> GhosttyView
 
-    init(makeTerminal: @escaping @MainActor (Session) -> GhosttyView = { GhosttyView(session: $0, shellIn: $0.cwd ?? $0.worktreePath) }) {
+    init(makeTerminal: @escaping @MainActor (Session) -> GhosttyView = { session in
+        let folder = session.cwd ?? session.worktreePath
+        return session.host.map { GhosttyView(session: session, command: QuickTerminals.ssh($0, in: folder)) }
+            ?? GhosttyView(session: session, shellIn: folder)
+    }) {
         self.makeTerminal = makeTerminal
+    }
+
+    /// `ssh HOST`, starting the host's login shell in `folder`, or in the home folder when `folder` is gone. The host's
+    /// login shell runs the remote command, so it must parse in fish as well as in POSIX shells. ssh exits 255 when it
+    /// fails, as when the host is unreachable; its message then stays until Return.
+    nonisolated static func ssh(_ host: String, in folder: String) -> String {
+        let remote = "cd " + shellQuote(folder) + " 2>/dev/null; exec $SHELL -l"
+        let script = #"ssh -t "$1" "$2" || [ $? -ne 255 ] || { printf '\nPress Return to close.'; read -r _; }"#
+        return "/bin/sh -c " + shellQuote(script) + " ssh " + shellQuote(host) + " " + shellQuote(remote)
     }
 
     func terminal(for handle: String) -> GhosttyView? { panels[handle]?.terminal }
@@ -28,6 +42,11 @@ import OrcKit
         let terminal = makeTerminal(session)
         terminal.setAccessibilityLabel("Quick terminal — \(session.name)")
         terminal.onClose = { [weak self] in self?.close(session.handle) }
+        // Ghostty keeps a command's terminal open after the command exits.
+        terminal.onExit = { [weak self, weak terminal] _ in
+            guard let self, let terminal, self.panels[session.handle]?.terminal === terminal else { return }
+            self.close(session.handle)
+        }
         panels[session.handle] = Panel(terminal: terminal)
     }
 
