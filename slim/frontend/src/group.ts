@@ -1,0 +1,479 @@
+import { randomUUID } from 'node:crypto'
+import { EventEmitter } from 'node:events'
+import { readFile } from 'node:fs/promises'
+import { hostname } from 'node:os'
+import { join } from 'node:path'
+import { deviceKind, pairingLink, type Devices } from './devices.ts'
+import { writeJsonFile } from './json-file.ts'
+import { parsePairingLink, PeerClient } from './peer-client.ts'
+import { RpcError, type CallContext } from './rpc-server.ts'
+import type { StreamContext } from './websocket-server.ts'
+
+/** The version of the conversation between a group's primary and its members. Both sides must speak the same. */
+export const GROUP_PROTOCOL = 1
+const PUBLISH_MS = 3000
+const RECONNECT_MIN_MS = 1000
+const RECONNECT_MAX_MS = 30_000
+const FORWARD_TIMEOUT_MS = 60_000
+const FAILURES_KEPT = 20
+const HOST_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/
+
+/** What a host shows of itself: the rows its `terminal.list`, `agent.list`, `brief.list` and `repo.list` give. */
+export type HostRows = { terminals: any[]; agents: any[]; briefs: any[]; repos: any[] }
+/** Another host's last known state, and whether it is reachable now. */
+export type HostRecord = HostRows & { name: string; role: 'primary' | 'member'; online: boolean; lastSeenAt: number | null }
+type Config = { name: string; primary?: { name: string | null; link: string } }
+type Queued = { id: string; host: string; method: string; params: Record<string, any>; queuedAt: number }
+type Failure = { host: string; method: string; target: string; error: string; at: number }
+type Pending = { resolve: (value: any) => void; reject: (error: Error) => void; timer: NodeJS.Timeout }
+type Member = { emit: (event: Record<string, unknown>) => void; pending: Map<string, Pending>; end: () => void }
+
+export type GroupOptions = {
+  profile: string
+  devices: Devices
+  publicKeyB64: string
+  /** Runs a request on this runtime alone, never forwarding it. */
+  local: (method: string, params: Record<string, any>) => Promise<any>
+  /** This runtime's own rows. */
+  snapshot: () => Promise<HostRows>
+  log: (line: string) => void
+}
+
+const EMPTY_ROWS: HostRows = { terminals: [], agents: [], briefs: [], repos: [] }
+
+/**
+ * The runtimes this one shares sessions with. One of them, the primary, holds the group's state; each member
+ * keeps one connection open to it and the primary reaches the member only over that connection. Every runtime
+ * keeps the last known state of the others in its profile, so its clients list every host's sessions and see
+ * an unreachable host's as they were. Requests addressed to another host are forwarded; messages to a host
+ * that is away wait in `group-outbox.json` until it is back.
+ */
+export class Group extends EventEmitter {
+  private readonly options: GroupOptions
+  private config: Config = { name: defaultName() }
+  private records = new Map<string, HostRecord>()
+  private outbox: Queued[] = []
+  private failures: Failure[] = []
+  private own: HostRows = EMPTY_ROWS
+  private published = ''
+  private publishTimer: NodeJS.Timeout | null = null
+  private stopped = false
+  // A member's connection to its primary.
+  private client: PeerClient | null = null
+  private connecting = false
+  private backoff = RECONNECT_MIN_MS
+  private reconnectTimer: NodeJS.Timeout | null = null
+  private linkError: string | null = null
+  // A primary's members connected now.
+  private readonly members = new Map<string, Member>()
+  private flushing = false
+
+  constructor(options: GroupOptions) {
+    super()
+    this.options = options
+  }
+
+  private get configPath() { return join(this.options.profile, 'group.json') }
+  private get statePath() { return join(this.options.profile, 'group-state.json') }
+  private get outboxPath() { return join(this.options.profile, 'group-outbox.json') }
+
+  async load(): Promise<void> {
+    const read = async (path: string) => JSON.parse(await readFile(path, 'utf8').catch(() => 'null'))
+    const config = await read(this.configPath)
+    if (config && typeof config.name === 'string') this.config = config
+    const state = await read(this.statePath)
+    for (const record of Array.isArray(state?.hosts) ? state.hosts : []) {
+      // Nothing is reachable until this runtime hears from it again.
+      if (record?.name && record.name !== this.name) this.records.set(record.name, { ...EMPTY_ROWS, ...record, online: false })
+    }
+    const outbox = await read(this.outboxPath)
+    this.outbox = Array.isArray(outbox?.queued) ? outbox.queued : []
+    this.failures = Array.isArray(outbox?.failures) ? outbox.failures : []
+  }
+
+  start(): void {
+    this.stopped = false
+    if (this.active) this.startPublishing()
+    if (this.config.primary) void this.connect()
+  }
+
+  stop(): void {
+    this.stopped = true
+    if (this.publishTimer) clearInterval(this.publishTimer)
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
+    this.client?.close()
+  }
+
+  /** This runtime's name in the group. */
+  get name(): string {
+    return this.config.name
+  }
+
+  /** Whether this runtime is in a group: a member, or a primary that has invited a host. */
+  get active(): boolean {
+    return Boolean(this.config.primary) || this.options.devices.all().some((device) => deviceKind(device) === 'host')
+  }
+
+  get role(): 'primary' | 'member' | 'alone' {
+    return this.config.primary ? 'member' : this.active ? 'primary' : 'alone'
+  }
+
+  /** Whether `host` names this runtime or one the group knows, including a host invited that has not joined yet. */
+  knows(host: string): boolean {
+    return host === this.name || this.records.has(host) || this.invited().includes(host)
+  }
+
+  /** On a primary, the hosts it has issued grants to. */
+  private invited(): string[] {
+    if (this.config.primary) return []
+    return this.options.devices.all().filter((device) => deviceKind(device) === 'host').map((device) => device.name)
+  }
+
+  /** The other hosts whose last known sessions include one named or with the handle `target`. */
+  hostsWith(target: string): string[] {
+    return [...this.records.values()].filter((record) => record.terminals.some((row) => row.title === target || row.handle === target)).map((record) => record.name)
+  }
+
+  /** `own` rows of this runtime with every other host's last known rows, each tagged with its host. */
+  merged(kind: keyof HostRows, own: any[]): any[] {
+    const mine = own.map((row) => ({ ...row, host: this.name, hostOnline: true, hostLastSeenAt: null }))
+    const others = [...this.records.values()].flatMap((record) =>
+      record[kind].map((row) => ({ ...row, host: record.name, hostOnline: record.online, hostLastSeenAt: record.lastSeenAt })))
+    return [...mine, ...others]
+  }
+
+  list(): Record<string, unknown> {
+    return {
+      name: this.name,
+      role: this.role,
+      primary: this.config.primary ? this.config.primary.name : this.active ? this.name : null,
+      connected: this.config.primary ? Boolean(this.client && !this.client.closed) : null,
+      error: this.linkError,
+      hosts: [
+        ...[...this.records.values()].map((record) => ({
+          name: record.name, role: record.role, online: record.online, lastSeenAt: record.lastSeenAt,
+          sessions: record.terminals.length, agents: record.agents.length
+        })),
+        // Invited, but not connected yet.
+        ...this.invited().filter((name) => !this.records.has(name))
+          .map((name) => ({ name, role: 'member', online: false, lastSeenAt: null, sessions: 0, agents: 0 }))
+      ],
+      queued: this.outbox.map((entry) => ({ id: entry.id, host: entry.host, method: entry.method, target: target(entry.params), queuedAt: entry.queuedAt })),
+      failures: this.failures
+    }
+  }
+
+  /** Issues a grant for a new member named `name`, which dials this runtime at `address`. Only a primary invites. */
+  async invite(name: string, address: string, port: number): Promise<{ link: string; name: string; primary: string }> {
+    if (this.config.primary) throw new RpcError('forbidden', `${this.name} is a member of a group; invite hosts on its primary`)
+    if (!HOST_NAME.test(name)) throw new RpcError('invalid_argument', 'name a host with letters, digits, dots, dashes or underscores')
+    if (name === this.name || this.options.devices.all().some((device) => deviceKind(device) === 'host' && device.name === name)) {
+      throw new RpcError('in_use', `the group already has a host named ${name}`)
+    }
+    if (!address) throw new RpcError('invalid_argument', 'give the address the new host reaches this one at')
+    const device = await this.options.devices.create('runtime', name, 'host')
+    const endpoint = `ws://${address.includes(':') && !address.startsWith('[') ? `[${address}]` : address}:${port}`
+    this.startPublishing()
+    this.changed()
+    return {
+      link: pairingLink({ endpoint, deviceToken: device.token, publicKeyB64: this.options.publicKeyB64, scope: 'runtime', pairedDeviceId: device.deviceId }),
+      name, primary: this.name
+    }
+  }
+
+  /** Joins the group whose primary issued `link`, as the host it named `name`. */
+  async join(link: string, name: string): Promise<Record<string, unknown>> {
+    parsePairingLink(link)
+    if (!HOST_NAME.test(name)) throw new RpcError('invalid_argument', 'name a host with letters, digits, dots, dashes or underscores')
+    if (this.options.devices.all().some((device) => deviceKind(device) === 'host')) {
+      throw new RpcError('in_use', `${this.name} is the primary of a group; a primary does not join another`)
+    }
+    this.client?.close()
+    this.config = { name, primary: { name: null, link } }
+    this.records.clear()
+    await writeJsonFile(this.configPath, this.config)
+    this.startPublishing()
+    await this.connect()
+    // The primary's hello names it; give it a moment so the reply can say whether joining worked.
+    for (let waited = 0; waited < 5000 && this.config.primary?.name === null && !this.linkError; waited += 100) await sleep(100)
+    if (this.linkError) throw new RpcError('refused', this.linkError)
+    return this.list()
+  }
+
+  /**
+   * Runs `method` on `host`: here, on a member over its connection, or through the primary. Rejects with
+   * `offline` when the host cannot be reached now and `unknown_host` when the group has none of that name.
+   */
+  async forward(host: string, method: string, params: Record<string, any>): Promise<any> {
+    if (host === this.name) return this.options.local(method, params)
+    const timeout = Math.max(FORWARD_TIMEOUT_MS, Number(params.timeoutMs ?? 0) + 30_000)
+    if (this.config.primary) {
+      if (!this.client || this.client.closed) throw new RpcError('offline', `${host} is offline`)
+      return this.client.request('host.forward', { host, method, params }, timeout)
+    }
+    if (this.members.has(host)) return this.ask(host, method, params, timeout)
+    if (this.records.has(host) || this.invited().includes(host)) throw new RpcError('offline', `${host} is offline`)
+    throw new RpcError('unknown_host', `there is no host ${host} in this group`)
+  }
+
+  /** Keeps `method` for `host` until it is reachable; for messages, which wait as messages to a busy agent do. */
+  async enqueue(host: string, method: string, params: Record<string, any>): Promise<Record<string, unknown>> {
+    const entry: Queued = { id: randomUUID(), host, method, params, queuedAt: Date.now() }
+    this.outbox.push(entry)
+    await this.saveOutbox()
+    return { queued: true, id: entry.id, host }
+  }
+
+  // The primary's side of a member's connection.
+
+  /** `host.link`: a member's connection, which carries the group's state and the primary's requests to it. */
+  async link(params: Record<string, any>, context: StreamContext, emit: (event: Record<string, unknown>) => void): Promise<void> {
+    const name = this.memberName(context)
+    if (Number(params.protocol) !== GROUP_PROTOCOL) {
+      throw new RpcError('incompatible', `${this.name} speaks host protocol ${GROUP_PROTOCOL} and ${name} speaks ${params.protocol}; run the same Orc on both`)
+    }
+    this.members.get(name)?.end()
+    let end!: () => void
+    const ended = new Promise<void>((resolve) => { end = resolve })
+    const member: Member = { emit, pending: new Map(), end }
+    this.members.set(name, member)
+    context.onClose(() => {
+      end()
+      if (this.members.get(name) !== member) return
+      this.members.delete(name)
+      for (const waiter of member.pending.values()) {
+        clearTimeout(waiter.timer)
+        waiter.reject(new RpcError('offline', `${name} went offline`))
+      }
+      const record = this.records.get(name)
+      if (record) this.records.set(name, { ...record, online: false, lastSeenAt: Date.now() })
+      this.options.log(`host ${name} disconnected`)
+      this.broadcast()
+      this.changed()
+    })
+    const previous = this.records.get(name)
+    this.records.set(name, { ...EMPTY_ROWS, ...previous, name, role: 'member', online: true, lastSeenAt: Date.now() })
+    this.options.log(`host ${name} connected`)
+    emit({ type: 'hello', name: this.name, member: name, protocol: GROUP_PROTOCOL })
+    emit({ type: 'state', hosts: this.statesFor(name) })
+    this.broadcast(name)
+    this.changed()
+    void this.flush(name)
+    await ended
+  }
+
+  /** `host.publish`: a member's own rows. */
+  publish(params: Record<string, any>, context: CallContext): Record<string, unknown> {
+    const name = this.memberName(context)
+    const rows = params.rows ?? {}
+    this.records.set(name, {
+      name, role: 'member', online: this.members.has(name), lastSeenAt: Date.now(),
+      terminals: list(rows.terminals), agents: list(rows.agents), briefs: list(rows.briefs), repos: list(rows.repos)
+    })
+    this.broadcast(name)
+    this.changed()
+    return {}
+  }
+
+  /** `host.reply`: a member's answer to a request the primary forwarded to it. */
+  reply(params: Record<string, any>, context: CallContext): Record<string, unknown> {
+    const member = this.members.get(this.memberName(context))
+    const waiter = member?.pending.get(String(params.id))
+    if (!member || !waiter) return {}
+    member.pending.delete(String(params.id))
+    clearTimeout(waiter.timer)
+    if (params.ok) waiter.resolve(params.result ?? {})
+    else waiter.reject(new RpcError(String(params.error?.code ?? 'internal_error'), String(params.error?.message ?? 'the host refused the request')))
+    return {}
+  }
+
+  /** `host.forward`: a member's request for this host or another member. */
+  relay(params: Record<string, any>, context: CallContext): Promise<any> {
+    this.memberName(context)
+    const host = String(params.host ?? '')
+    const method = String(params.method ?? '')
+    const forwarded = params.params && typeof params.params === 'object' ? params.params : {}
+    if (host === this.name) return this.options.local(method, forwarded)
+    return this.forward(host, method, forwarded)
+  }
+
+  private memberName(context: CallContext): string {
+    const device = (context as Partial<StreamContext>).device
+    if (!device || deviceKind(device) !== 'host') throw new RpcError('forbidden', 'only hosts of this group use host.* methods')
+    if (this.config.primary) throw new RpcError('forbidden', `${this.name} is a member of a group, not its primary`)
+    return device.name
+  }
+
+  private ask(name: string, method: string, params: Record<string, any>, timeout: number): Promise<any> {
+    const member = this.members.get(name)
+    if (!member) return Promise.reject(new RpcError('offline', `${name} is offline`))
+    const id = randomUUID()
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        member.pending.delete(id)
+        reject(new RpcError('timeout', `${name} did not answer ${method} in time`))
+      }, timeout)
+      member.pending.set(id, { resolve, reject, timer })
+      member.emit({ type: 'request', id, method, params })
+    })
+  }
+
+  /** What a member is told of the group: the primary itself and every other member. */
+  private statesFor(member: string): HostRecord[] {
+    const self: HostRecord = { ...this.own, name: this.name, role: 'primary', online: true, lastSeenAt: Date.now() }
+    return [self, ...[...this.records.values()].filter((record) => record.name !== member)]
+  }
+
+  private broadcast(except?: string): void {
+    for (const [name, member] of this.members) {
+      if (name !== except) member.emit({ type: 'state', hosts: this.statesFor(name) })
+    }
+  }
+
+  // A member's side of its connection.
+
+  private async connect(): Promise<void> {
+    const primary = this.config.primary
+    if (this.stopped || !primary || this.connecting || (this.client && !this.client.closed)) return
+    this.connecting = true
+    try {
+      const client = await PeerClient.connect(parsePairingLink(primary.link))
+      this.client = client
+      client.onClose(() => {
+        if (this.client === client) this.client = null
+        for (const [name, record] of this.records) this.records.set(name, { ...record, online: false })
+        this.changed()
+        this.scheduleReconnect()
+      })
+      client.subscribe('host.link', { name: this.name, protocol: GROUP_PROTOCOL }, (event) => this.onLinkEvent(client, event))
+    } catch (error) {
+      this.linkError = `cannot reach the primary: ${(error as Error).message}`
+      this.scheduleReconnect()
+    } finally {
+      this.connecting = false
+    }
+  }
+
+  private onLinkEvent(client: PeerClient, event: Record<string, any>): void {
+    switch (event?.type) {
+      case 'hello':
+        this.linkError = null
+        this.backoff = RECONNECT_MIN_MS
+        if (this.config.primary && this.config.primary.name !== event.name) {
+          this.config.primary.name = String(event.name)
+          void writeJsonFile(this.configPath, this.config)
+        }
+        this.options.log(`connected to the primary ${event.name}`)
+        void this.publishOwn(true).then(() => this.flush())
+        return
+      case 'state':
+        this.records = new Map(list(event.hosts).filter((record: any) => record?.name && record.name !== this.name)
+          .map((record: any) => [record.name, { ...EMPTY_ROWS, ...record }]))
+        this.changed()
+        if (this.outbox.length) void this.flush()
+        return
+      case 'request':
+        void this.options.local(String(event.method), event.params ?? {}).then(
+          (result) => client.request('host.reply', { id: event.id, ok: true, result }),
+          (error) => client.request('host.reply', { id: event.id, ok: false, error: { code: (error as RpcError).code ?? 'internal_error', message: (error as Error).message } })
+        ).catch(() => {})
+        return
+      case 'error':
+        this.linkError = String(event.error?.message ?? 'the primary refused this host')
+        this.options.log(`the primary refused this host: ${this.linkError}`)
+        client.close()
+        return
+      case 'end':
+        client.close()
+    }
+  }
+
+  private scheduleReconnect(): void {
+    if (this.stopped || !this.config.primary || this.reconnectTimer) return
+    const delay = this.backoff
+    this.backoff = Math.min(this.backoff * 2, RECONNECT_MAX_MS)
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null
+      void this.connect()
+    }, delay)
+    this.reconnectTimer.unref()
+  }
+
+  // Both sides.
+
+  private startPublishing(): void {
+    if (this.publishTimer || this.stopped) return
+    this.publishTimer = setInterval(() => void this.publishOwn(false), PUBLISH_MS)
+    this.publishTimer.unref()
+    void this.publishOwn(true)
+  }
+
+  /** Tells the group this runtime's rows when they changed, or when `force`. */
+  private async publishOwn(force: boolean): Promise<void> {
+    const rows = await this.options.snapshot().catch(() => null)
+    if (!rows) return
+    const text = JSON.stringify(rows)
+    if (!force && text === this.published) return
+    this.published = text
+    this.own = rows
+    if (this.config.primary) {
+      if (this.client && !this.client.closed) await this.client.request('host.publish', { rows }).catch(() => { this.published = '' })
+    } else {
+      this.broadcast()
+    }
+  }
+
+  /** Delivers what waits for hosts reachable now, oldest first; `only` limits it to one host. */
+  private async flush(only?: string): Promise<void> {
+    if (this.flushing) return
+    this.flushing = true
+    let changed = false
+    try {
+      for (const entry of [...this.outbox]) {
+        if (only && entry.host !== only) continue
+        try {
+          await this.forward(entry.host, entry.method, entry.params)
+          this.outbox = this.outbox.filter((each) => each.id !== entry.id)
+          changed = true
+          this.options.log(`delivered a queued ${entry.method} to ${target(entry.params)}@${entry.host}`)
+        } catch (error) {
+          if ((error as RpcError).code === 'offline') continue
+          this.outbox = this.outbox.filter((each) => each.id !== entry.id)
+          this.failures = [...this.failures, { host: entry.host, method: entry.method, target: target(entry.params), error: (error as Error).message, at: Date.now() }].slice(-FAILURES_KEPT)
+          changed = true
+          this.options.log(`a queued ${entry.method} to ${target(entry.params)}@${entry.host} failed: ${(error as Error).message}`)
+        }
+      }
+    } finally {
+      this.flushing = false
+      if (changed) await this.saveOutbox()
+    }
+  }
+
+  private changed(): void {
+    void writeJsonFile(this.statePath, { hosts: [...this.records.values()] }).catch(() => {})
+    this.emit('change')
+  }
+
+  private saveOutbox(): Promise<void> {
+    return writeJsonFile(this.outboxPath, { queued: this.outbox, failures: this.failures })
+  }
+}
+
+/** The session a request is about. */
+function target(params: Record<string, any>): string {
+  return String(params.to ?? params.terminal ?? params.name ?? '')
+}
+
+function list(value: unknown): any[] {
+  return Array.isArray(value) ? value : []
+}
+
+function defaultName(): string {
+  const name = hostname().replace(/\.local$/, '').split('.')[0]
+  return HOST_NAME.test(name) ? name : 'host'
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}

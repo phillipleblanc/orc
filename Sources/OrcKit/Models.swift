@@ -23,6 +23,12 @@ public struct Session: Codable, Identifiable, Hashable {
     public var cwd: String? = nil
     /// Whether its person marked the agent as waiting on something; the mark lasts until the agent next starts working.
     public var markedWaiting: Bool? = nil
+    /// The host it runs on, when its runtime is in a group and the listing asked for every host.
+    public var host: String? = nil
+    /// Whether its host is reachable now; when not, the session is shown as that host last reported it.
+    public var hostOnline: Bool? = nil
+    /// When its host was last heard from, in Unix milliseconds, while it is unreachable.
+    public var hostLastSeenAt: Double? = nil
     public var isMarkedWaiting: Bool { markedWaiting == true }
     public var name: String { title.flatMap { $0.isEmpty ? nil : $0 } ?? handle }
 
@@ -107,8 +113,9 @@ public struct NotificationCursor: Codable, Equatable {
 
 public struct SessionService {
     public init() {}
-    public func list() async throws -> SessionListing {
-        try decode(await RuntimeRPC.call("terminal.list", ["limit": 10000]))
+    /// This runtime's sessions, or with `hosts` every host's in its group.
+    public func list(hosts: Bool = false) async throws -> SessionListing {
+        try decode(await RuntimeRPC.call("terminal.list", hosts ? ["limit": 10000, "hosts": true] : ["limit": 10000]))
     }
     public func workspaces() async throws -> [Workspace] {
         let result = try await RuntimeRPC.call("worktree.list", ["limit": 10000])

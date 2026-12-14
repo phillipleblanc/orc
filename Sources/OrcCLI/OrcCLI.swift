@@ -60,12 +60,45 @@ import COrcSupport
         switch command {
         case "list", "ls":
             guard options.isEmpty else { throw OrcError("Usage: orc list [--json]") }
-            let result = try await service.list()
+            let result = try await service.list(hosts: true)
             if json { try emit(try JSONSerialization.jsonObject(with: JSONEncoder().encode(result.terminals))) }
-            else {
+            else if result.terminals.contains(where: { $0.host != nil }) {
+                print("SESSION\tHOST\tSTATE\tPROJECT")
+                for s in result.terminals {
+                    let state = s.hostOnline == false ? "\(s.host ?? "host") offline" + (s.hostLastSeenAt.map { ", seen \(sinceText($0))" } ?? "")
+                        : s.connected ? "running" : "offline"
+                    print("\(safe(s.name))\t\(safe(s.host ?? ""))\t\(state)\t\(safe(s.worktreePath))")
+                }
+            } else {
                 print("SESSION\tSTATE\tPROJECT")
                 for s in result.terminals { print("\(safe(s.name))\t\(s.connected ? "running" : "offline")\t\(safe(s.worktreePath))") }
                 if result.truncated { FileHandle.standardError.write(Data("Warning: the runtime returned a truncated session list.\n".utf8)) }
+            }
+        case "host":
+            let action = options.first ?? "list"
+            if !options.isEmpty { options.removeFirst() }
+            switch action {
+            case "list":
+                guard options.isEmpty else { throw OrcError("Usage: orc host list [--json]") }
+                let result = try await LocalRPC.call("host.list")
+                if json { try emit(result) } else { print(hostListText(result)) }
+            case "invite":
+                let address = try value("--address")
+                guard options.count == 1, let address else { throw OrcError("Usage: orc host invite NAME --address ADDRESS [--json]") }
+                let result = try await LocalRPC.call("host.invite", ["name": options[0], "address": address])
+                if json { try emit(result) }
+                else {
+                    print(result["link"] as? String ?? "")
+                    FileHandle.standardError.write(Data("On \(safe(options[0])), run: orc host join LINK --name \(safe(options[0])). The link gives full control of this host's sessions; keep it private.\n".utf8))
+                }
+            case "join":
+                let name = try value("--name")
+                guard options.count <= 1, let name else { throw OrcError("Usage: orc host join [LINK] --name NAME [--json]  (the link may come on standard input)") }
+                let link = options.first ?? String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                let result = try await LocalRPC.call("host.join", ["link": link, "name": name], timeout: 30)
+                if json { try emit(result) } else { print(hostListText(result)) }
+            default:
+                throw OrcError("Usage: orc host [list|invite|join]")
             }
         case "projects", "workspaces":
             if options.first == "add" {
@@ -563,10 +596,41 @@ import COrcSupport
         }
     }
     static func safe(_ text: String) -> String { String(text.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }) }
+    /// "2 hours ago" for a time in Unix milliseconds.
+    static func sinceText(_ milliseconds: Double) -> String {
+        RelativeDateTimeFormatter().localizedString(for: Date(timeIntervalSince1970: milliseconds / 1000), relativeTo: Date())
+    }
+    /// This runtime's place in its group and the hosts it knows, from `host.list`.
+    static func hostListText(_ result: [String: Any]) -> String {
+        let name = result["name"] as? String ?? "?"
+        switch result["role"] as? String {
+        case "member":
+            let primary = result["primary"] as? String ?? "its primary"
+            var lines = ["\(safe(name)): a member of \(safe(primary))'s group, " + (result["connected"] as? Bool == true ? "connected" : "not connected")]
+            if let error = result["error"] as? String { lines.append("  \(safe(error))") }
+            return (lines + hostLines(result)).joined(separator: "\n")
+        case "primary":
+            return (["\(safe(name)): the primary of a group"] + hostLines(result)).joined(separator: "\n")
+        default:
+            return "\(safe(name)) is not in a group. On the primary, orc host invite NAME --address ADDRESS gives a link to join it with."
+        }
+    }
+    private static func hostLines(_ result: [String: Any]) -> [String] {
+        var lines = (result["hosts"] as? [[String: Any]] ?? []).map { host -> String in
+            let state = host["online"] as? Bool == true ? "online" : "offline" + ((host["lastSeenAt"] as? Double).map { ", seen \(sinceText($0))" } ?? "")
+            return "  \(safe(host["name"] as? String ?? "?"))\t\(host["role"] as? String ?? "")\t\(state)\t\(host["sessions"] as? Int ?? 0) sessions"
+        }
+        let queued = result["queued"] as? [[String: Any]] ?? []
+        if !queued.isEmpty { lines.append("  \(queued.count) message\(queued.count == 1 ? "" : "s") waiting for hosts that are offline") }
+        return lines
+    }
     static let help = """
     orc — sessions for agents and shells that keep running in the background
 
-    orc list [--json]                         List sessions
+    orc list [--json]                         List sessions, every host's in a group
+    orc host [list] [--json]                  This runtime's group: its hosts and whether each is reachable
+    orc host invite NAME --address ADDRESS    On the primary, a link for a new host that reaches it at ADDRESS
+    orc host join [LINK] --name NAME          Join the group whose primary issued LINK, as NAME
     orc projects [--json]                    List projects
     orc projects add PATH [--default]        Register a project folder
     orc projects remove SELECTOR [--json]    Forget a project with no sessions; its folder is unchanged

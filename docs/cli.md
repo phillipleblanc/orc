@@ -64,6 +64,22 @@ When `orc attach` runs in a Herdr pane, the attached agent appears in Herdr's Ag
 
 In a terminal that shows program status ([OSC 7501](https://www.superlogical.com/rex/docs/build/program-status)), such as Rex, `orc attach` reports the attached session's status as its own. That is what the program in the session reports, such as Claude Code's or Codex's own status, or, for an agent that reports none, Orc's working, waiting-on-you and idle states, with a turn that finishes while you are attached shown as done. Status reported before you attached shows at once. Detaching clears it.
 
+## Hosts
+
+Runtimes on several machines can form a group, so agents keep working on one machine while another is asleep or offline. One host, the **primary**, should be a machine that stays on; the others, this Mac included, are **members** that connect to it over your LAN or VPN. Every host's sessions are listed together, and any session can be messaged, read or closed from any host.
+
+```sh
+orc host invite laptop --address 192.168.1.20   # On the primary: a link for a host named laptop
+pbpaste | orc host join --name laptop           # On that host: join with the copied link
+orc host                                        # This host's group, and which hosts are reachable
+orc list                                        # Every host's sessions, with a HOST column
+orc agent send fix-ci@primary-name < msg.md     # NAME@HOST names a session on another host
+orc close fix-ci@primary-name
+orc agent spawn claude fix-ci --host primary-name --project spiceai < brief.md
+```
+
+`--address` is how the new host reaches the primary. The link gives full control of the primary's sessions; join reads it from standard input when it is not given, to keep it out of your shell's history. A name only one other host has reaches that host's session, and a name this host has means its own; a name several other hosts have must say which. An unreachable host's sessions are listed as it last reported them, marked offline, and a message sent to one of them waits until the host is back. On a Linux host, the `orc` for agents also has `orc host` and `orc host invite`.
+
 ## Rex
 
 Run **`orc rex start`** in a [Rex](https://www.superlogical.com/rex) terminal to show your Orc sessions in Rex: each project becomes a Rex session with the project's name, with a tab attached to each of its Orc sessions. From then on Orc keeps Rex in sync, even across Orc restarts: new sessions get a tab, renamed ones are relabeled, ended ones close their tab, and a project's Rex session goes once its last tab closes. A tab or Rex session you close in Rex stays closed until you run `orc rex start` again. The projects' Rex sessions are in the order of the projects in Orc's sidebar, and a project's tabs in the order of its sessions. Moving a tab or a Rex session in Rex moves the session or the project in Orc within a few seconds. **`orc rex stop`** stops syncing and leaves the Rex sessions as they are; **`orc rex clear`** then removes them, except a Rex session in which you opened tabs of your own, which keeps those. **`orc rex`** says whether Orc is syncing.

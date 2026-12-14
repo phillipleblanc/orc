@@ -4,8 +4,8 @@ import { join } from 'node:path'
 import { writeJsonFile } from './json-file.ts'
 
 export type DeviceScope = 'runtime' | 'mobile'
-/** Orc.app's own grant, another computer's, or a phone's. */
-export type DeviceKind = 'app' | 'desktop' | 'phone'
+/** Orc.app's own grant, another computer's, a phone's, or a host's in a group this runtime is the primary of. */
+export type DeviceKind = 'app' | 'desktop' | 'phone' | 'host'
 export type Device = { deviceId: string; name: string; token: string; scope: DeviceScope; kind?: DeviceKind; pairedAt: number; lastSeenAt: number }
 
 /** A grant's kind. A grant issued without one is a phone's when it has mobile scope, Orc.app's when named Orc, and another computer's otherwise. */

@@ -414,6 +414,40 @@ Phones size the PTY ahead of its desktop owner (see [Phones](#phones)).
   its place, and `terminal.rename` renames a session's key. Each project's sessions show in the order of their
   keys, each parent followed by its children, then sessions without a key in the order they were created.
 
+## Hosts
+
+A group of runtimes shares sessions (`group.ts`, `group-methods.ts`). One is the **primary**; every other, a
+**member**, keeps one WebSocket open to it with a runtime-scope grant of kind `host`, and the primary reaches a
+member only over that connection.
+
+- **Joining:** `host.invite` (`name`, `address`), on the primary's local socket, issues a member's grant and
+  returns an `orca://pair` link to `ws://ADDRESS:PORT`. `host.join` (`link`, `name`), on the member's local
+  socket, keeps the link in `group.json` and connects. A primary does not join another group, and a member
+  does not invite. `host.list` returns this runtime's `name`, `role` (`primary`, `member` or `alone`), its
+  primary, whether a member is `connected` and why not (`error`), each other host with `online`,
+  `lastSeenAt` and its session count (including hosts invited that have not joined), the messages waiting
+  (`queued`) and the last 20 that could not be delivered (`failures`).
+- **The connection:** a member streams `host.link` (`name`, `protocol`). The primary answers `hello` with its
+  name, then sends `state` (every other host's rows, with `online` and `lastSeenAt`) whenever the group changes,
+  and `request` (`id`, `method`, `params`) for requests forwarded to the member, which answers each with
+  `host.reply`. A member sends its own rows with `host.publish` when they change (checked every 3 s), and
+  asks the primary to run a request on itself or another member with `host.forward` (`host`, `method`,
+  `params`). Only `host` grants use these, a primary refuses `host.link` from a member on another
+  `GROUP_PROTOCOL` with `incompatible`, and a member reconnects with backoff from 1 to 30 s.
+- **State:** each runtime keeps the others' last rows in `group-state.json`, so its clients list them while
+  they are unreachable. `terminal.list`, `agent.list`, `brief.list` and `repo.list` called with `hosts: true`
+  add every other host's rows, and tag each row with `host`, `hostOnline` and `hostLastSeenAt`. Without it,
+  they return only the runtime's own rows, untagged, as clients that know nothing of groups expect.
+- **Addressing:** `terminal.close`, `terminal.send`, `terminal.rename`, `terminal.restart`,
+  `terminal.markWaiting`, `terminal.agentStatus`, `slim.screen`, `agent.send`, `agent.status`, `agent.wait`,
+  `brief.refresh`, `brief.dismiss`, `pr.watch` and `pr.unwatch` take `NAME@HOST`, where HOST is a host the
+  group knows; a session this runtime has by that name is its own, and a name only one other host has is that
+  host's (`ambiguous` when several do). `terminal.create`, `agent.spawn`, `repo.add` and `mcp.list` take
+  `host`. Forwarded requests fail with `offline` when the host cannot be reached now and `unknown_host` when
+  the group has none of that name. `agent.send` to a host that is offline returns `{queued, id, host}` and
+  waits in `group-outbox.json` until the host is reachable; a forwarded message's `from` names the sender's
+  host (`NAME@HOST`), so the agent can answer it.
+
 ## Rex
 
 `orc rex start`, run in a Rex terminal, links the runtime to that Rex server with `orc.rex.start` (`rex`, the

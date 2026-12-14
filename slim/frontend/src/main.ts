@@ -17,6 +17,8 @@ import { briefSources } from './brief/sources.ts'
 import { briefModels, writeBrief } from './brief/writer.ts'
 import { Catalog } from './catalog.ts'
 import { clientEventMethods } from './client-events.ts'
+import { Group } from './group.ts'
+import { addressedHandlers, groupAdminHandlers, groupHandlers } from './group-methods.ts'
 import { createHandlers, createSessionStreams } from './methods.ts'
 import { MOBILE_METHODS } from './mobile-methods.ts'
 import { mobileTerminalMethods } from './mobile-terminal.ts'
@@ -210,10 +212,32 @@ const durableSocketOf = (name: string) => {
   return storage ? durableSocket(storage) : null
 }
 const durableChat = durableChatMethods(durableSocketOf, subscriptions)
-const handlers = { ...createHandlers(runtime), ...mobileTerminal.handlers, ...clientEvents.handlers, ...phonePage.handlers(), ...durableChat.handlers }
+const rawHandlers = { ...createHandlers(runtime), ...mobileTerminal.handlers, ...clientEvents.handlers, ...phonePage.handlers(), ...durableChat.handlers }
 // A sandboxed agent's `orc` reaches a few of these, always as itself.
-sandboxes.serve(sandboxService({ store, projects, sandboxes, handlers: { ...handlers, ...ownerHandlers }, profile, log }))
+sandboxes.serve(sandboxService({ store, projects, sandboxes, handlers: { ...rawHandlers, ...ownerHandlers }, profile, log }))
+// The runtimes this one shares sessions with (see group.ts): requests about another host's sessions go there.
+const groupContext = { connectionId: 'group', scope: 'local' as const, onClose: () => {} }
+const local = async (method: string, params: Record<string, any>): Promise<any> => {
+  const handler = rawHandlers[method] ?? ownerHandlers[method]
+  if (!handler) throw new RpcError('method_not_found', `Unknown method: ${method}`)
+  return handler(params, groupContext)
+}
+const group = new Group({
+  profile, devices, publicKeyB64: Buffer.from(keypair.publicKey).toString('base64'), local, log,
+  snapshot: async () => ({
+    terminals: (await local('terminal.list', {})).terminals,
+    agents: (await local('agent.list', {})).agents,
+    briefs: (await local('brief.list', {})).briefs,
+    repos: (await local('repo.list', {})).repos
+  })
+})
+await group.load()
+const isLocal = (target: string) => store.get(target) !== undefined
+const handlers = addressedHandlers(group, rawHandlers, isLocal)
+const addressedOwnerHandlers = addressedHandlers(group, ownerHandlers, isLocal)
+const groupMethods = groupHandlers(group)
 const streaming = {
+  ...groupMethods.streaming,
   'terminal.multiplex': terminalMultiplex(store, sizes, agents),
   ...createSessionStreams(runtime),
   ...mobileTerminal.streaming,
@@ -221,11 +245,11 @@ const streaming = {
   ...durableChat.streaming
 }
 const websocket = new WebSocketRpcServer({
-  port: Number(values.port ?? DEFAULT_PORT), keypair, devices, runtimeId, handlers, streaming,
-  ownerHandlers,
+  port: Number(values.port ?? DEFAULT_PORT), keypair, devices, runtimeId, handlers: { ...handlers, ...groupMethods.handlers }, streaming,
+  ownerHandlers: addressedOwnerHandlers,
   mobileMethods: MOBILE_METHODS,
   // Only the Orca mobile app has a chat view; its page shows agents' status briefs and clears the questions they ask.
-  mobileHandlers: { ...nativeChat.handlers, 'brief.list': ownerHandlers['brief.list'], 'brief.dismiss': ownerHandlers['brief.dismiss'] },
+  mobileHandlers: { ...nativeChat.handlers, 'brief.list': addressedOwnerHandlers['brief.list'], 'brief.dismiss': addressedOwnerHandlers['brief.dismiss'] },
   mobileStreaming: nativeChat.streaming,
   log
 })
@@ -246,7 +270,8 @@ await unlink(rpcPath).catch(() => {})
 // Pairing is administered only over the owner-authenticated local socket, never over the WebSocket.
 const rpc = new UnixRpcServer(rpcPath, authToken, runtimeId, {
   ...handlers,
-  ...ownerHandlers,
+  ...addressedOwnerHandlers,
+  ...groupAdminHandlers(group, () => websocket.port),
   'slim.pairing.create': async (params) => {
     const scope = params.scope === 'mobile' ? 'mobile' : params.scope === 'runtime' ? 'runtime' : null
     if (!scope) throw new RpcError('invalid_argument', 'scope must be runtime or mobile')
@@ -281,6 +306,7 @@ await writeFile(`${metadataPath}.tmp`, JSON.stringify({
   startedAt: new Date().toISOString()
 }), { mode: 0o600 })
 await rename(`${metadataPath}.tmp`, metadataPath)
+group.start()
 
 if (values.json) {
   process.stdout.write(JSON.stringify({
@@ -305,6 +331,7 @@ let stopping = false
 async function shutdown(): Promise<void> {
   if (stopping) return
   stopping = true
+  group.stop()
   await bootRecord.save()
   await rpc.close()
   await websocket.close()

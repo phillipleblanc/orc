@@ -128,6 +128,8 @@ def agent_line(agent):
     parts = [agent.get('name', '?'), agent.get('agent', '?'), agent.get('state', '?')]
     if agent.get('queued'):
         parts.append(f"{agent['queued']} queued")
+    if agent.get('host'):
+        parts.append(f"on {agent['host']}" + (', offline' if agent.get('hostOnline') is False else ''))
     if agent.get('parent'):
         parts.append(f"from {agent['parent']}")
     if agent.get('dialog'):
@@ -137,13 +139,13 @@ def agent_line(agent):
 
 def agent(args):
     if not args or args[0] in ('--help', 'help'):
-        print('orc agent spawn [claude] NAME [--project SELECTOR] [--prompt-file FILE] [--model MODEL] [--effort LEVEL]\n'
+        print('orc agent spawn [claude] NAME [--project SELECTOR] [--host HOST] [--prompt-file FILE] [--model MODEL] [--effort LEVEL]\n'
               '    [--mcp NAME[,NAME]] [--timeout-seconds SECONDS] [--json]\n'
               'orc agent send NAME [--file FILE] [--when-idle] [--json]\norc agent list [--json]\n'
               'orc agent status NAME [--json]\norc agent wait NAME [--timeout-seconds SECONDS] [--json]')
         return 0
     action, rest = args[0], args[1:]
-    allowed = {'spawn': {'name', 'project', 'prompt-file', 'model', 'effort', 'mcp', 'timeout-seconds'},
+    allowed = {'spawn': {'name', 'project', 'prompt-file', 'model', 'effort', 'mcp', 'timeout-seconds', 'host'},
                'send': {'file', 'prompt-file'}, 'wait': {'timeout-seconds'}, 'list': set(), 'status': set()}
     if action not in allowed:
         raise OrcError('Use `orc agent spawn|send|list|status|wait`.')
@@ -158,7 +160,12 @@ def agent(args):
             raise OrcError('Usage: orc agent spawn [claude] NAME [--prompt-file FILE]')
         params = {'agent': kind, 'name': name, 'timeoutMs': timeout * 1000}
         # A folder granted to the new agent may not be mounted here, so it can be named by its path.
-        if values.get('project', '').startswith('/'):
+        if 'host' in values:
+            # Another host resolves the project among its own; this folder means nothing there.
+            if 'project' not in values:
+                raise OrcError(f"Name the project with --project to start an agent on {values['host']}.")
+            params['host'], params['project'] = values['host'], values['project']
+        elif values.get('project', '').startswith('/'):
             params['cwd'] = values['project']
         elif 'project' in values:
             params['project'] = values['project']
@@ -180,9 +187,12 @@ def agent(args):
             raise OrcError('Agent send takes one agent name.')
         body = text_from(values.get('prompt-file') or values.get('file'), True)
         result = call('agent.send', {'to': positional[0], 'text': body, 'whenIdle': '--when-idle' in seen})
-        text = agent_line(result) + ('\nMessage sent.' if result.get('delivered') else '\nMessage queued.')
+        if result.get('queued') and result.get('host'):
+            text = f"{result['host']} is offline; the message waits and goes to {positional[0]} when {result['host']} is back."
+        else:
+            text = agent_line(result) + ('\nMessage sent.' if result.get('delivered') else '\nMessage queued.')
     elif action == 'list':
-        result = call('agent.list')
+        result = call('agent.list', {'hosts': True})
         agents = result.get('agents') or []
         text = '\n'.join(agent_line(entry) for entry in agents) or 'No agents.'
     elif action == 'status':
@@ -300,9 +310,46 @@ def mcp(args):
     return 0
 
 
+def host(args):
+    """This host's group: its hosts, and on the primary a link for a new host. Only on a host's own runtime."""
+    if bridged():
+        raise OrcError('orc host is for a host\'s own runtime, not a sandboxed agent\'s machine.')
+    as_json = '--json' in args
+    args = [word for word in args if word != '--json']
+    action = args[0] if args else 'list'
+    if action == 'list' and len(args) <= 1:
+        result = call('host.list')
+        if as_json:
+            emit(result)
+            return 0
+        role = result.get('role')
+        if role == 'alone':
+            print(f"{result.get('name')} is not in a group. On the primary, orc host invite NAME --address ADDRESS gives a link to join it with.")
+            return 0
+        heading = 'the primary of a group' if role == 'primary' else f"a member of {result.get('primary')}'s group, {'connected' if result.get('connected') else 'not connected'}"
+        print(f"{result.get('name')}: {heading}")
+        for entry in result.get('hosts', []):
+            print(f"  {entry.get('name')}\t{entry.get('role')}\t{'online' if entry.get('online') else 'offline'}\t{entry.get('sessions', 0)} sessions")
+        if result.get('queued'):
+            print(f"  {len(result['queued'])} message(s) waiting for hosts that are offline")
+        return 0
+    if action == 'invite':
+        positional, values, _ = options(args[1:], {'address'})
+        if len(positional) != 1 or 'address' not in values:
+            raise OrcError('Usage: orc host invite NAME --address ADDRESS [--json]')
+        result = call('host.invite', {'name': positional[0], 'address': values['address']})
+        if as_json:
+            emit(result)
+        else:
+            print(result['link'])
+            sys.stderr.write(f"On {positional[0]}, run: orc host join LINK --name {positional[0]}. The link gives full control of this host's sessions; keep it private.\n")
+        return 0
+    raise OrcError('Usage: orc host [list] | invite NAME --address ADDRESS')
+
+
 def main(args):
     if not args or args[0] in ('--help', 'help'):
-        print('orc agent|wake|notify|close|list|brief|pr|mcp — orc for agents on Linux.')
+        print('orc agent|wake|notify|close|list|brief|pr|mcp|host — orc for agents on Linux.')
         return 0
     command, rest = args[0], args[1:]
     if command == 'agent':
@@ -313,6 +360,8 @@ def main(args):
         return hook(rest)
     if command == 'mcp':
         return mcp(rest)
+    if command == 'host':
+        return host(rest)
     as_json = '--json' in rest
     rest = [word for word in rest if word != '--json']
     if command == 'notify':
@@ -327,12 +376,18 @@ def main(args):
         result = call('terminal.close', {'terminal': rest[0]})
         emit(result) if as_json else print(f'Closed {rest[0]}.')
     elif command in ('list', 'ls'):
-        result = call('terminal.list')
+        result = call('terminal.list', {'hosts': True})
+        terminals = result.get('terminals', [])
         if as_json:
-            emit(result.get('terminals', []))
+            emit(terminals)
+        elif any(entry.get('host') for entry in terminals):
+            print('SESSION\tHOST\tSTATE\tPROJECT')
+            for entry in terminals:
+                state = f"{entry.get('host')} offline" if entry.get('hostOnline') is False else 'running' if entry.get('connected') else 'offline'
+                print(f"{entry.get('title')}\t{entry.get('host')}\t{state}\t{entry.get('worktreePath', '')}")
         else:
             print('SESSION\tSTATE\tPROJECT')
-            for entry in result.get('terminals', []):
+            for entry in terminals:
                 print(f"{entry.get('title')}\t{'running' if entry.get('connected') else 'offline'}\t{entry.get('worktreePath', '')}")
     elif command == 'brief':
         if len(rest) != 1:

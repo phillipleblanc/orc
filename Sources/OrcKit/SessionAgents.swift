@@ -18,7 +18,7 @@ public struct SessionAgentCommand {
         }
         let allowed: Set<String>
         switch action {
-        case .spawn: allowed = ["name", "project", "prompt-file", "model", "effort", "mcp", "timeout-seconds", "grant"]
+        case .spawn: allowed = ["name", "project", "prompt-file", "model", "effort", "mcp", "timeout-seconds", "grant", "host"]
         case .send: allowed = ["file", "prompt-file"]
         case .wait: allowed = ["timeout-seconds"]
         case .list, .status: allowed = []
@@ -86,7 +86,7 @@ public struct SessionAgentCommand {
     }
 
     public static let help = """
-    orc agent spawn [codex|claude|pi|durable|agy] NAME [--project SELECTOR] [--prompt-file FILE]
+    orc agent spawn [codex|claude|pi|durable|agy] NAME [--project SELECTOR] [--host HOST] [--prompt-file FILE]
         [--model MODEL] [--effort LEVEL] [--mcp NAME[,NAME]] [--grant PATH] [--timeout-seconds SECONDS] [--json]
     orc agent send NAME [--file FILE] [--when-idle] [--json]
     orc agent list [--json]
@@ -99,7 +99,10 @@ public struct SessionAgentCommand {
     is used. Send types a message that begins with a line naming the sender. A working agent reads
     it at its next step, after the tool call it is running; an idle agent starts a turn with it.
     With --when-idle, the message waits until the agent is idle and starts a turn of its own.
-    Messages wait while the agent is at a permission prompt or dialog. Wait returns once the agent
+    Messages wait while the agent is at a permission prompt or dialog. In a group of hosts (orc host),
+    NAME@HOST names an agent on another host, and a name only one other host has reaches it; --host
+    starts the agent there, in its --project. A message to a host that is offline waits until it is
+    back. Wait returns once the agent
     has finished working on everything sent to it. --mcp adds the servers of the project's
     .mcp/NAME.json (an mcpServers file, as Claude's --mcp-config reads) to the agent's own; Codex,
     Claude and Pi take them. --grant gives a sandboxed agent PATH as well as its project
@@ -118,7 +121,12 @@ public enum SessionAgentService {
         case .spawn:
             let agent = try command.agent ?? SessionAgentCommand.defaultAgent(OrcConfiguration.load())
             var params: [String: Any] = ["agent": agent, "name": command.name!, "timeoutMs": timeout * 1000]
-            if let selector = command.options["project"] {
+            if let host = command.options["host"] {
+                // Another host resolves the project among its own; this folder means nothing there.
+                guard let selector = command.options["project"] else { throw OrcError("Name the project with --project to start an agent on \(host).") }
+                params["host"] = host
+                params["project"] = selector
+            } else if let selector = command.options["project"] {
                 params["project"] = "id:" + (try SessionCreationDefaults.project(selector, in: await SessionService().workspaces()).id)
             } else {
                 params["cwd"] = FileManager.default.currentDirectoryPath
@@ -140,7 +148,7 @@ public enum SessionAgentService {
             let result = try await RuntimeRPC.call("agent.send", ["to": command.name!, "text": text, "from": caller ?? NSUserName(), "whenIdle": command.whenIdle])
             return (result, true)
         case .list:
-            return (try await RuntimeRPC.call("agent.list"), true)
+            return (try await RuntimeRPC.call("agent.list", ["hosts": true]), true)
         case .status:
             return (try await RuntimeRPC.call("agent.status", ["name": command.name!]), true)
         case .wait:
@@ -158,6 +166,9 @@ public enum SessionAgentService {
         func line(_ agent: [String: Any]) -> String {
             let name = agent["name"] as? String ?? "?", kind = agent["agent"] as? String ?? "?", state = agent["state"] as? String ?? "?"
             var parts = ["\(name)", kind, state]
+            if let host = agent["host"] as? String {
+                parts.append(agent["hostOnline"] as? Bool == false ? "on \(host), offline" : "on \(host)")
+            }
             if let queued = agent["queued"] as? Int, queued > 0 { parts.append("\(queued) queued") }
             if let parent = agent["parent"] as? String { parts.append("from \(parent)") }
             if let dialog = agent["dialog"] as? String { parts.append("waiting at: \(dialog)") }
@@ -171,6 +182,9 @@ public enum SessionAgentService {
             let delivered = body["delivered"] as? Bool == true
             return line(body) + (body["delivered"] == nil ? "" : delivered ? "\nPrompt delivered." : "\nPrompt queued; the agent is not ready yet.")
         case .send:
+            if body["queued"] as? Bool == true, let host = body["host"] as? String {
+                return "\(host) is offline; the message waits and goes to \(command.name!) when \(host) is back."
+            }
             return line(body) + (body["delivered"] as? Bool == true ? "\nMessage sent." : "\nMessage queued.")
         case .wait:
             return line(body) + (body["done"] as? Bool == true ? "" : "\nTimed out before the agent finished.")

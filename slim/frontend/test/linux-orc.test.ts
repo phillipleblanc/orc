@@ -29,6 +29,12 @@ test('orc for agents on a Linux host talks to its runtime as the session it runs
   assert.deepEqual(taken.map((each: any) => [each.session, each.message]), [['probe', 'tests pass']])
   await assert.rejects(orc(['wake', 'list'], 'probe'), /probe is not an agent session/)
 
+  // On a group's primary, it invites a host and lists the group.
+  assert.match(await orc(['host']), /is not in a group/)
+  const link = (await orc(['host', 'invite', 'laptop', '--address', '127.0.0.1'])).trim()
+  assert.match(link, /^orca:\/\/pair\?code=/)
+  assert.match(await orc(['host', 'list']), /: the primary of a group\n  laptop\tmember\toffline\t0 sessions/)
+
   // Without a runtime it says so.
   await assert.rejects(promisify(execFile)('python3', [ORC, 'list'], { env: { ...isolatedEnvironment(), ORC_RUNTIME_DIR: join(profile, 'missing') } }),
     /Orc's runtime is not running here/)
