@@ -52,6 +52,7 @@ The selected agent's status headline heads its terminal and shows when you hover
 
 ```sh
 orc brief cayenne-caching-cdc            # The latest status
+orc brief fix-ci@primary-name            # An agent on another host of the group
 orc brief cayenne-caching-cdc --refresh  # Write a new one now and print it
 orc brief cayenne-caching-cdc --clear-needs-you                  # Mark what it waits on from you as read
 orc brief cayenne-caching-cdc --add-pr OWNER/REPO#123            # Link a pull request the status missed

@@ -463,13 +463,32 @@ pub fn brief(mut options: Args, json: bool) -> Result<()> {
     Ok(())
 }
 
-fn find_brief(name: &str) -> Result<Value> {
-    let briefs = runtime::call("brief.list", json!({}), 15)?;
-    briefs
-        .get("briefs")
-        .and_then(Value::as_array)
-        .and_then(|list| list.iter().find(|b| b.get("name").and_then(Value::as_str) == Some(name)).cloned())
-        .ok_or_else(|| OrcError::new(format!("{name} is not a running agent session. Run `orc agent list` for their names.")))
+/// The status of the agent `selector` names: `NAME@HOST`, a name this host has, or a name only one other host of its
+/// group has.
+fn find_brief(selector: &str) -> Result<Value> {
+    let result = runtime::call("brief.list", json!({ "hosts": true }), 15)?;
+    let own = result.get("host").and_then(Value::as_str);
+    let briefs = result.get("briefs").and_then(Value::as_array).cloned().unwrap_or_default();
+    // Outside a group, rows carry no host and are all this host's.
+    let host_of = |brief: &Value| brief.get("host").and_then(Value::as_str).or(own).map(str::to_string);
+    let named = |name: &str| briefs.iter().filter(|b| b.get("name").and_then(Value::as_str) == Some(name)).cloned().collect::<Vec<_>>();
+    if let Some((name, host)) = selector.rsplit_once('@').filter(|(name, _)| !name.is_empty()) {
+        if let Some(found) = named(name).into_iter().find(|b| host_of(b).as_deref() == Some(host)) {
+            return Ok(found);
+        }
+    }
+    let found = named(selector);
+    if let Some(mine) = found.iter().find(|b| host_of(b).as_deref() == own) {
+        return Ok(mine.clone());
+    }
+    match found.as_slice() {
+        [one] => Ok(one.clone()),
+        [] => Err(OrcError::coded("not_found", format!("{selector} is not a running agent session. Run `orc agent list` for their names."))),
+        several => {
+            let names: Vec<String> = several.iter().filter_map(|b| host_of(b).map(|host| format!("{selector}@{host}"))).collect();
+            Err(OrcError::coded("ambiguous", format!("{selector} runs on more than one host; name one of {}.", names.join(", "))))
+        }
+    }
 }
 
 /// The brief as plain text.

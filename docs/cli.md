@@ -25,7 +25,7 @@ Run **`orc new`** to start the configured agent in the configured project and at
 
 ## Projects
 
-Use **`--project SELECTOR`** to choose another registered project by name, absolute path, `path:/absolute/path`, or `id:ID`, where ID is the id `orc projects` lists or its part before `::`. `orc projects` lists available choices. `orc projects remove SELECTOR` forgets a project and leaves its folder as it is; it refuses while sessions belong to the project, and clears the default project when it was that one. `list`, `projects`, and `new` support `--json`; creation JSON includes the name, type, project, handle, and attach command.
+Use **`--project SELECTOR`** to choose another registered project by name, absolute path, `path:/absolute/path`, or `id:ID`, where ID is the id `orc projects` lists or its part before `::`. `orc projects` lists available choices. `orc projects remove SELECTOR` forgets a project and leaves its folder as it is; it refuses while sessions belong to the project, and clears the default project when it was that one. `list`, `projects`, and `new` support `--json`; creation JSON includes the name, type, project, handle, and attach command. A command given `--json` that fails also prints `{"error": {"code": …, "message": …}}` on standard output.
 
 ## Defaults
 

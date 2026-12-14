@@ -75,10 +75,15 @@ pub fn emit(value: &Value) {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Words after `--` are another command's, as in `orc exec`.
+    let json = args.iter().take_while(|word| *word != "--").any(|word| word == "--json");
     let code = match commands::run(args) {
         Ok(code) => code,
         Err(error) => {
             eprintln!("orc: {}", error.message);
+            if json {
+                emit(&serde_json::json!({ "error": { "code": error.code.as_deref().unwrap_or("failed"), "message": error.message } }));
+            }
             1
         }
     };
