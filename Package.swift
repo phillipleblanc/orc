@@ -22,7 +22,8 @@ let package = Package(
                 .linkedFramework("AppKit"), .linkedFramework("Carbon"), .linkedFramework("Metal"),
                 .linkedFramework("QuartzCore"), .linkedFramework("CoreText"), .linkedFramework("CoreGraphics"),
                 .linkedFramework("IOSurface"), .linkedFramework("IOKit"), .linkedFramework("UniformTypeIdentifiers")]),
-        .testTarget(name: "OrcAppTests", dependencies: ["OrcApp"])
+        .testTarget(name: "OrcAppTests", dependencies: ["OrcApp"],
+            swiftSettings: [.unsafeFlags(["-I", root + "/.build/deps/ghostty-include"])])
     ],
     swiftLanguageModes: [.v5]
 )
