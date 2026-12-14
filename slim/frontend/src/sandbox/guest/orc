@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""orc in a sandboxed agent's machine. It reaches Orc through the machine's bridge, which acts as this
-machine's agent: messages are from it, wakes and notifications are its own."""
+"""orc for agents on Linux. In a sandboxed agent's machine it reaches Orc through the machine's bridge, which
+acts as this machine's agent: messages are from it, wakes and notifications are its own. On a Linux host it talks
+to that host's runtime over its local socket, as the session named in ORC_SESSION_NAME."""
 import json
 import os
 import re
@@ -10,28 +11,56 @@ import threading
 import time
 import uuid
 
-SOCKET = '/run/orc/orc.sock'
+BRIDGE = '/run/orc/orc.sock'
 MAX_TEXT = 262144
+# Requests that act as the calling agent, and the parameter that names it; the bridge adds the same ones.
+CALLER = {'agent.send': 'from', 'agent.spawn': 'parent', 'wake.create': 'name', 'wake.list': 'name',
+          'wake.cancel': 'name', 'notify.post': 'name'}
 
 
 class OrcError(Exception):
     pass
 
 
+def bridged():
+    return os.path.exists(BRIDGE)
+
+
+def runtime():
+    """The host runtime's local socket and the token it asks for, from its metadata."""
+    config = os.environ.get('ORC_CONFIG_DIR') or os.path.join(os.path.expanduser('~'), '.config', 'orc')
+    profile = os.environ.get('ORC_RUNTIME_DIR') or os.path.join(config, 'runtime')
+    try:
+        with open(os.path.join(profile, 'orca-runtime.json')) as handle:
+            metadata = json.load(handle)
+        endpoint = next(entry['endpoint'] for entry in metadata['transports'] if entry['kind'] == 'unix')
+        return endpoint, metadata['authToken']
+    except (OSError, ValueError, KeyError, StopIteration):
+        raise OrcError(f'Orc\'s runtime is not running here ({profile}).')
+
+
 def connect():
+    path = BRIDGE if bridged() else runtime()[0]
     client = socket.socket(socket.AF_UNIX)
     try:
-        client.connect(SOCKET)
+        client.connect(path)
     except OSError as error:
-        raise OrcError(f'cannot reach Orc through {SOCKET}: {error.strerror}')
+        raise OrcError(f'cannot reach Orc through {path}: {error.strerror}')
     return client
 
 
 def call(method, params=None, timeout=120):
+    request = {'id': str(uuid.uuid4()), 'method': method, 'params': dict(params or {})}
+    if not bridged():
+        request['authToken'] = runtime()[1]
+        caller = os.environ.get('ORC_SESSION_NAME')
+        if method in CALLER and caller:
+            request['params'][CALLER[method]] = caller
+        elif method == 'agent.send':
+            request['params']['from'] = os.environ.get('USER') or 'orc'
     client = connect()
     client.settimeout(timeout)
-    request_id = str(uuid.uuid4())
-    client.sendall((json.dumps({'id': request_id, 'method': method, 'params': params or {}}) + '\n').encode())
+    client.sendall((json.dumps(request) + '\n').encode())
     buffered = b''
     try:
         while b'\n' not in buffered:
@@ -243,6 +272,8 @@ def mcp(args):
     """Carries an MCP server's standard streams: the server runs on the Mac."""
     if len(args) != 1:
         raise OrcError('Usage: orc mcp NAME')
+    if not bridged():
+        raise OrcError('orc mcp carries MCP servers into sandboxed agents\' machines; agents here run theirs directly.')
     client = connect()
     client.sendall((json.dumps({'mcp': args[0]}) + '\n').encode())
 
@@ -271,7 +302,7 @@ def mcp(args):
 
 def main(args):
     if not args or args[0] in ('--help', 'help'):
-        print('orc agent|wake|notify|close|list|brief|pr|mcp — this machine\'s orc reaches Orc as its agent.')
+        print('orc agent|wake|notify|close|list|brief|pr|mcp — orc for agents on Linux.')
         return 0
     command, rest = args[0], args[1:]
     if command == 'agent':
@@ -320,7 +351,7 @@ def main(args):
             result = call('pr.list', {'name': rest[0]} if rest else {})
             emit(result) if as_json else print(json.dumps(result, indent=2))
     else:
-        raise OrcError(f'{command} is not available in a sandboxed agent\'s machine.')
+        raise OrcError(f'{command} is not available in orc for agents on Linux.')
     return 0
 
 

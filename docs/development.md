@@ -25,6 +25,31 @@ ORC_CLI_ONLY=1 swift test
 
 The Ghostty build creates a private SDK overlay to normalize arm64e TBD entries for Zig 0.15 and repacks Zig archive members before Apple's `libtool` indexes them. It leaves Xcode's SDK untouched. Builds produce an arm64 application for this Mac; release signing/notarization and Intel builds are separate distribution work.
 
+### Linux runtime
+
+`bash scripts/build-linux-runtime.sh` builds the runtime for Linux hosts as `dist/orc-runtime-linux-x64.tar.gz` and `dist/orc-runtime-linux-arm64.tar.gz`: checksum-pinned Node.js 24.21.0 for Linux, the frontend with its production dependencies, a statically linked `orc-holder`, the `orc-runtime` launcher, `orc` for agents (Python 3, which the host must have), and `orc-runtime.service`. The holder is cross-compiled with a swift.org toolchain and its static Linux SDK, which Xcode's toolchain cannot use. Install both for your user only; neither goes on your `PATH`, so Xcode builds are unaffected:
+
+```sh
+curl -fLO https://download.swift.org/swift-6.4.3-release/xcode/swift-6.4.3-RELEASE/swift-6.4.3-RELEASE-osx.pkg
+installer -pkg swift-6.4.3-RELEASE-osx.pkg -target CurrentUserHomeDirectory
+~/Library/Developer/Toolchains/swift-6.4.3-RELEASE.xctoolchain/usr/bin/swift sdk install \
+  https://download.swift.org/swift-6.4.3-release/static-sdk/swift-6.4.3-RELEASE/swift-6.4.3-RELEASE_static-linux-0.1.0.artifactbundle.tar.gz \
+  --checksum 529e6982974de78793c8348c1459105a772f54b464a51edf074e5b9c4bfe7c73
+```
+
+`ORC_LINUX_SWIFT` names another toolchain's `swift`. To run the runtime on a host by hand, as its user:
+
+```sh
+mkdir -p ~/.local/share/orc ~/.config/systemd/user ~/.local/bin
+tar -xzf orc-runtime-linux-x64.tar.gz -C ~/.local/share/orc
+cp ~/.local/share/orc/runtime/orc-runtime.service ~/.config/systemd/user/
+ln -sf ~/.local/share/orc/runtime/orc ~/.local/bin/orc
+loginctl enable-linger "$USER"
+systemctl --user enable --now orc-runtime
+```
+
+The service runs the runtime on port 6768 with its profile in `~/.config/orc/runtime`. Restarting or updating it leaves sessions running. Sandboxed agents need OrbStack and are not available on Linux.
+
 ### App icon
 
 The app icon's source is `Resources/AppIcon.icon`, an Icon Composer document with default and dark appearances; open it in Icon Composer, which comes with Xcode. The build compiles it with `actool`. After editing it, render the README's image:

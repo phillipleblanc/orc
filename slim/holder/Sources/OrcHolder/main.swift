@@ -1,5 +1,12 @@
-import Darwin
+import CHolder
 import Foundation
+#if canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#else
+import Darwin
+#endif
 
 let usage = """
 usage: orc-holder --dir DIR --cols N --rows N [--cwd DIR] [--ring-bytes N] [--linger-seconds N] -- PROGRAM [ARGS...]
@@ -54,6 +61,8 @@ func parse(_ arguments: [String]) -> HolderOptions {
     fail(usage)
 }
 
+// Before any thread starts, so the signals the holder catches reach its event queue on Linux.
+caughtSignals.withUnsafeBufferPointer { holder_prepare_signals($0.baseAddress, Int32($0.count)) }
 signal(SIGPIPE, SIG_IGN)
 signal(SIGHUP, SIG_IGN)
 let options = parse(Array(CommandLine.arguments.dropFirst()))

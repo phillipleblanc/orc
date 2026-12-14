@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { AgentDirectory } from './agents.ts'
@@ -57,6 +58,7 @@ export class BootRecord {
 /** Identifies this boot of the computer, or null when it cannot be read. */
 function currentBoot(): string | null {
   try {
+    if (process.platform === 'linux') return readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim() || null
     return execFileSync('/usr/sbin/sysctl', ['-n', 'kern.bootsessionuuid'], { encoding: 'utf8' }).trim() || null
   } catch {
     return null

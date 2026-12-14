@@ -20,8 +20,9 @@ export class OrbStack {
     this.orb = orb
   }
 
+  /** OrbStack runs only on macOS; a Linux machine that can see the Mac's folders must not take the Mac's `orb` for its own. */
   get installed(): boolean {
-    return existsSync(this.orb)
+    return process.platform === 'darwin' && existsSync(this.orb)
   }
 
   /** Runs `orb ARGS`, with `input` on its standard input; rejects with its error output when it fails. */

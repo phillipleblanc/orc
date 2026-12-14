@@ -6,7 +6,11 @@
 #include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
+#ifdef __APPLE__
 #include <util.h>
+#else
+#include <pty.h>
+#endif
 
 static void report_and_exit(int fd) {
     int error = errno;
@@ -68,23 +72,4 @@ pid_t holder_foreground_group(int master) { return tcgetpgrp(master); }
 int holder_resize(int master, unsigned short cols, unsigned short rows) {
     struct winsize size = {.ws_row = rows, .ws_col = cols};
     return ioctl(master, TIOCSWINSZ, &size);
-}
-
-#include <sys/event.h>
-
-int holder_watch(int queue, uintptr_t ident, int16_t filter, uint16_t flags, uint32_t fflags, intptr_t data) {
-    struct kevent change;
-    EV_SET(&change, ident, filter, flags, fflags, data, NULL);
-    return kevent(queue, &change, 1, NULL, 0, NULL);
-}
-
-int holder_wait(int queue, struct holder_event *events, int capacity) {
-    struct kevent received[64];
-    if (capacity > 64) capacity = 64;
-    int count = kevent(queue, NULL, 0, received, capacity, NULL);
-    for (int index = 0; index < count; index++) {
-        events[index].ident = received[index].ident;
-        events[index].filter = received[index].filter;
-    }
-    return count;
 }

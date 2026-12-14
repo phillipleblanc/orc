@@ -1,0 +1,16 @@
+# Orc's runtime on a Linux host, as a systemd user service. Installed to ~/.config/systemd/user/; with lingering
+# enabled (loginctl enable-linger), it runs while its user is logged out. Stopping it leaves sessions running:
+# each session's holder is its own process, and the next start finds them again.
+[Unit]
+Description=Orc runtime
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=%h/.local/share/orc/runtime/orc-runtime --profile %h/.config/orc/runtime
+Restart=on-failure
+RestartSec=2
+KillMode=process
+
+[Install]
+WantedBy=default.target

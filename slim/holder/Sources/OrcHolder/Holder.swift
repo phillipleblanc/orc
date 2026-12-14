@@ -1,6 +1,12 @@
 import CHolder
-import Darwin
 import Foundation
+#if canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#else
+import Darwin
+#endif
 
 let holderProtocol = 1
 let holderVersion = "0.1.0"
@@ -47,7 +53,7 @@ final class Holder {
     private var pendingInputStart = 0
     /// The session directory can be renamed while the holder runs; records are written relative to it.
     private let directoryFD: Int32
-    private var kq: Int32 = -1
+    private var queue: Int32 = -1
     private var listener: Int32 = -1
     private var clients: [Int32: Client] = [:]
     private var ring: Ring
@@ -81,28 +87,24 @@ final class Holder {
     }
 
     func run() throws -> Never {
-        kq = kqueue()
-        guard kq >= 0 else { throw HolderError("kqueue: \(String(cString: strerror(errno)))") }
-        _ = fcntl(kq, F_SETFD, FD_CLOEXEC)
+        queue = holder_queue()
+        guard queue >= 0 else { throw HolderError("event queue: \(String(cString: strerror(errno)))") }
         try listen()
-        watch(UInt(master), EVFILT_READ, EV_ADD)
-        watch(UInt(childPid), EVFILT_PROC, EV_ADD | EV_ONESHOT, fflags: UInt32(truncatingIfNeeded: NOTE_EXIT))
+        watch(UInt(master), HOLDER_READ)
+        watch(UInt(childPid), HOLDER_EXIT)
         var earlyStatus: Int32 = 0
         if waitpid(childPid, &earlyStatus, WNOHANG) == childPid { childExited(status: earlyStatus) }
-        for signalNumber in [SIGTERM, SIGINT] {
-            signal(signalNumber, SIG_IGN)
-            watch(UInt(signalNumber), EVFILT_SIGNAL, EV_ADD)
-        }
+        for signalNumber in caughtSignals { watch(UInt(signalNumber), HOLDER_SIGNAL) }
         writeRecord("holder.json", [
             "protocol": holderProtocol, "holderVersion": holderVersion, "pid": Int(getpid()),
             "childPid": Int(childPid), "startedAt": ISO8601DateFormatter().string(from: startedAt),
         ])
         var events = [holder_event](repeating: holder_event(), count: 64)
         while true {
-            let count = holder_wait(kq, &events, Int32(events.count))
+            let count = holder_wait(queue, &events, Int32(events.count))
             if count < 0 {
                 if errno == EINTR { continue }
-                throw HolderError("kevent: \(String(cString: strerror(errno)))")
+                throw HolderError("event queue: \(String(cString: strerror(errno)))")
             }
             for event in events[0..<Int(count)] { handle(event) }
         }
@@ -112,19 +114,19 @@ final class Holder {
 
     private func handle(_ event: holder_event) {
         let ident = event.ident
-        switch Int32(event.filter) {
-        case EVFILT_READ where ident == UInt(listener): acceptClients()
-        case EVFILT_READ where masterOpen && ident == UInt(master): readMaster()
-        case EVFILT_READ: if let client = clients[Int32(ident)] { readClient(client) }
-        case EVFILT_WRITE where masterOpen && ident == UInt(master): flushInput()
-        case EVFILT_WRITE: if let client = clients[Int32(ident)] { flush(client) }
-        case EVFILT_PROC where !exited:
+        switch Int(event.filter) {
+        case Int(HOLDER_READ) where ident == UInt(listener): acceptClients()
+        case Int(HOLDER_READ) where masterOpen && ident == UInt(master): readMaster()
+        case Int(HOLDER_READ): if let client = clients[Int32(ident)] { readClient(client) }
+        case Int(HOLDER_WRITE) where masterOpen && ident == UInt(master): flushInput()
+        case Int(HOLDER_WRITE): if let client = clients[Int32(ident)] { flush(client) }
+        case Int(HOLDER_EXIT) where !exited:
             var status: Int32 = 0
             while waitpid(childPid, &status, 0) < 0 && errno == EINTR {}
             childExited(status: status)
-        case EVFILT_TIMER where ident == lingerTimer: shutdown()
-        case EVFILT_TIMER where ident == forceKillTimer: kill(-childPid, SIGKILL)
-        case EVFILT_SIGNAL: close(signalNumber: SIGHUP)
+        case Int(HOLDER_TIMER) where ident == lingerTimer: shutdown()
+        case Int(HOLDER_TIMER) where ident == forceKillTimer: kill(-childPid, SIGKILL)
+        case Int(HOLDER_SIGNAL): close(signalNumber: SIGHUP)
         default: break
         }
     }
@@ -132,7 +134,7 @@ final class Holder {
     private func readMaster() {
         var buffer = [UInt8](repeating: 0, count: 65536)
         while masterOpen {
-            let count = buffer.withUnsafeMutableBytes { Darwin.read(master, $0.baseAddress, $0.count) }
+            let count = buffer.withUnsafeMutableBytes { systemRead(master, $0.baseAddress, $0.count) }
             if count > 0 {
                 let bytes = Array(buffer[0..<count])
                 let offset = ring.headOffset
@@ -145,7 +147,7 @@ final class Holder {
             } else {
                 // EOF or EIO: every process holding the terminal has closed it.
                 masterOpen = false
-                Darwin.close(master)
+                systemClose(master)
             }
         }
     }
@@ -161,7 +163,7 @@ final class Holder {
         writeRecord("exit.json", record)
         broadcast(Frame.json(exitEvent()))
         if closing { shutdown() }
-        watch(lingerTimer, EVFILT_TIMER, EV_ADD | EV_ONESHOT, fflags: UInt32(truncatingIfNeeded: NOTE_SECONDS), data: options.lingerSeconds)
+        watch(lingerTimer, HOLDER_TIMER, seconds: options.lingerSeconds)
     }
 
     // MARK: Clients
@@ -171,7 +173,7 @@ final class Holder {
             if canConnect(socketPath) { throw HolderError("another holder is serving \(socketPath)") }
             unlink(socketPath)
         }
-        listener = socket(AF_UNIX, SOCK_STREAM, 0)
+        listener = socket(AF_UNIX, streamSocket, 0)
         guard listener >= 0 else { throw HolderError("socket: \(String(cString: strerror(errno)))") }
         _ = fcntl(listener, F_SETFD, FD_CLOEXEC)
         _ = fcntl(listener, F_SETFL, O_NONBLOCK)
@@ -181,10 +183,10 @@ final class Holder {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(listener, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
         }
         umask(previousMask)
-        guard bound == 0, Darwin.listen(listener, 16) == 0 else {
+        guard bound == 0, systemListen(listener, 16) == 0 else {
             throw HolderError("cannot listen on \(socketPath): \(String(cString: strerror(errno)))")
         }
-        watch(UInt(listener), EVFILT_READ, EV_ADD)
+        watch(UInt(listener), HOLDER_READ)
     }
 
     private func acceptClients() {
@@ -192,24 +194,25 @@ final class Holder {
             let fd = accept(listener, nil, nil)
             if fd < 0 { return }
             var uid: uid_t = 0
-            var gid: gid_t = 0
-            guard getpeereid(fd, &uid, &gid) == 0, uid == getuid() else {
-                Darwin.close(fd)
+            guard holder_peer_uid(fd, &uid) == 0, uid == getuid() else {
+                systemClose(fd)
                 continue
             }
             _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
             _ = fcntl(fd, F_SETFL, O_NONBLOCK)
+            #if canImport(Darwin)
             var one: Int32 = 1
             setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+            #endif
             clients[fd] = Client(fd: fd)
-            watch(UInt(fd), EVFILT_READ, EV_ADD)
+            watch(UInt(fd), HOLDER_READ)
         }
     }
 
     private func readClient(_ client: Client) {
         var buffer = [UInt8](repeating: 0, count: 65536)
         while true {
-            let count = buffer.withUnsafeMutableBytes { Darwin.read(client.fd, $0.baseAddress, $0.count) }
+            let count = buffer.withUnsafeMutableBytes { systemRead(client.fd, $0.baseAddress, $0.count) }
             if count > 0 {
                 client.input.append(contentsOf: buffer[0..<count])
             } else if count < 0 && errno == EINTR {
@@ -365,7 +368,7 @@ final class Holder {
     private func flush(_ client: Client) {
         while client.pendingOutput > 0 {
             let count = client.output.withUnsafeBytes {
-                Darwin.write(client.fd, $0.baseAddress! + client.outputStart, client.pendingOutput)
+                systemWrite(client.fd, $0.baseAddress! + client.outputStart, client.pendingOutput)
             }
             if count > 0 {
                 client.outputStart += count
@@ -374,7 +377,7 @@ final class Holder {
             } else if count < 0 && errno == EAGAIN {
                 if !client.writeArmed {
                     client.writeArmed = true
-                    watch(UInt(client.fd), EVFILT_WRITE, EV_ADD)
+                    watch(UInt(client.fd), HOLDER_WRITE)
                 }
                 compact(client)
                 return
@@ -387,7 +390,7 @@ final class Holder {
         client.outputStart = 0
         if client.writeArmed {
             client.writeArmed = false
-            watch(UInt(client.fd), EVFILT_WRITE, EV_DELETE)
+            _ = holder_remove_write(queue, client.fd)
         }
     }
 
@@ -400,7 +403,7 @@ final class Holder {
 
     private func disconnect(_ client: Client) {
         clients.removeValue(forKey: client.fd)
-        Darwin.close(client.fd)
+        systemClose(client.fd)
     }
 
     // MARK: Input
@@ -418,7 +421,7 @@ final class Holder {
     private func flushInput() {
         while masterOpen, pendingInput.count > pendingInputStart {
             let count = pendingInput.withUnsafeBytes {
-                Darwin.write(master, $0.baseAddress! + pendingInputStart, pendingInput.count - pendingInputStart)
+                systemWrite(master, $0.baseAddress! + pendingInputStart, pendingInput.count - pendingInputStart)
             }
             if count > 0 {
                 pendingInputStart += count
@@ -427,7 +430,7 @@ final class Holder {
             } else if count < 0 && errno == EAGAIN {
                 if !masterWriteArmed {
                     masterWriteArmed = true
-                    watch(UInt(master), EVFILT_WRITE, EV_ADD)
+                    watch(UInt(master), HOLDER_WRITE)
                 }
                 return
             } else {
@@ -440,7 +443,7 @@ final class Holder {
         pendingInputStart = 0
         if masterWriteArmed, masterOpen {
             masterWriteArmed = false
-            watch(UInt(master), EVFILT_WRITE, EV_DELETE)
+            _ = holder_remove_write(queue, master)
         }
     }
 
@@ -455,7 +458,7 @@ final class Holder {
             let group = holder_foreground_group(master)
             if group > 0, group != childPid { kill(-group, signalNumber) }
         }
-        watch(forceKillTimer, EVFILT_TIMER, EV_ADD | EV_ONESHOT, fflags: UInt32(truncatingIfNeeded: NOTE_SECONDS), data: 5)
+        watch(forceKillTimer, HOLDER_TIMER, seconds: 5)
     }
 
     private func shutdown() -> Never {
@@ -465,16 +468,16 @@ final class Holder {
             var timeout = timeval(tv_sec: 1, tv_usec: 0)
             setsockopt(client.fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
             if client.pendingOutput > 0 {
-                _ = client.output.withUnsafeBytes { Darwin.write(client.fd, $0.baseAddress! + client.outputStart, client.pendingOutput) }
+                _ = client.output.withUnsafeBytes { systemWrite(client.fd, $0.baseAddress! + client.outputStart, client.pendingOutput) }
             }
-            Darwin.close(client.fd)
+            systemClose(client.fd)
         }
         unlinkat(directoryFD, "sock", 0)
         exit(0)
     }
 
-    private func watch(_ ident: UInt, _ filter: Int32, _ flags: Int32, fflags: UInt32 = 0, data: Int = 0) {
-        _ = holder_watch(kq, ident, Int16(filter), UInt16(flags), fflags, data)
+    private func watch(_ ident: UInt, _ filter: Int, seconds: Int = 0) {
+        _ = holder_add(queue, ident, Int32(filter), Int32(seconds))
     }
 
     private func writeRecord(_ name: String, _ object: [String: Any]) {
@@ -482,11 +485,14 @@ final class Holder {
         let temporary = name + ".tmp"
         let fd = openat(directoryFD, temporary, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0o600)
         guard fd >= 0 else { return }
-        let written = data.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
-        Darwin.close(fd)
+        let written = data.withUnsafeBytes { systemWrite(fd, $0.baseAddress, $0.count) }
+        systemClose(fd)
         if written == data.count { renameat(directoryFD, temporary, directoryFD, name) }
     }
 }
+
+/// Signals that close the session instead of ending the holder.
+let caughtSignals: [Int32] = [SIGTERM, SIGINT]
 
 let signalNumbers: [String: Int32] = [
     "HUP": SIGHUP, "INT": SIGINT, "QUIT": SIGQUIT, "KILL": SIGKILL, "TERM": SIGTERM, "TSTP": SIGTSTP,
@@ -509,9 +515,9 @@ func unixAddress(_ path: String) -> sockaddr_un {
 }
 
 func canConnect(_ path: String) -> Bool {
-    let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+    let fd = socket(AF_UNIX, streamSocket, 0)
     guard fd >= 0 else { return false }
-    defer { Darwin.close(fd) }
+    defer { systemClose(fd) }
     var address = unixAddress(path)
     return withUnsafePointer(to: &address) {
         $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }

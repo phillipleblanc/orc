@@ -13,7 +13,8 @@ const ORC = process.env.ORC_CLI ?? '/Applications/Orc.app/Contents/Resources/orc
 const DRIVER = join(here, 'fixtures', 'attach-driver.py')
 const run = promisify(execFile)
 
-const skip = !existsSync(ORC) && `no Orc CLI at ${ORC}`
+// The Swift CLI runs on macOS; a Linux machine that can see the Mac's folders could otherwise find the Mac's.
+const skip = process.platform !== 'darwin' ? 'the Orc CLI runs on macOS' : !existsSync(ORC) && `no Orc CLI at ${ORC}`
 
 /** A runtime profile and settings folder of the test's own, with a project folder and the CLI that uses them. */
 async function setUp(t: { after: (fn: () => unknown) => void }) {

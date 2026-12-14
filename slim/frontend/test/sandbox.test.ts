@@ -52,7 +52,7 @@ async function folders() {
   return { root, profile, project }
 }
 
-test('only folders that hold none of the Mac’s own files can be mounted', async (t) => {
+test('only folders that hold none of the Mac’s own files can be mounted', { skip: process.platform !== 'darwin' && 'sandboxes run only on macOS' }, async (t) => {
   const { root, profile, project } = await folders()
   t.after(() => rm(root, { recursive: true, force: true }))
   assert.equal(await checkedFolder(project, profile), project)

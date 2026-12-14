@@ -1,4 +1,5 @@
 #pragma once
+#include <stdint.h>
 #include <sys/types.h>
 
 // Starts argv[0] (an absolute path) as a session leader whose controlling terminal is a new PTY.
@@ -12,13 +13,36 @@ pid_t holder_foreground_group(int master);
 
 int holder_resize(int master, unsigned short cols, unsigned short rows);
 
-#include <stdint.h>
+// The user id of a Unix socket's peer.
+int holder_peer_uid(int fd, uid_t *uid);
+
+// What an event is about: a descriptor that can be read or written, a child that exited, a timer, a signal.
+enum {
+    HOLDER_READ = 1,
+    HOLDER_WRITE = 2,
+    HOLDER_EXIT = 3,
+    HOLDER_TIMER = 4,
+    HOLDER_SIGNAL = 5,
+};
 
 struct holder_event {
     uintptr_t ident;
-    int16_t filter;
+    int filter;
 };
 
-// kqueue helpers; Swift cannot name both `struct kevent` and `kevent()` in one scope.
-int holder_watch(int queue, uintptr_t ident, int16_t filter, uint16_t flags, uint32_t fflags, intptr_t data);
+// Must run before any thread starts: signals the queue will catch are blocked in every thread on Linux.
+void holder_prepare_signals(const int *signals, int count);
+
+// An event queue: kqueue on macOS, epoll on Linux. Close-on-exec.
+int holder_queue(void);
+
+// HOLDER_READ watches a newly opened descriptor; HOLDER_WRITE adds write readiness to one being read. HOLDER_EXIT
+// watches child pid `ident` once, HOLDER_TIMER fires timer `ident` once after `seconds`, and HOLDER_SIGNAL delivers
+// signal `ident` as an event instead of its default action.
+int holder_add(int queue, uintptr_t ident, int filter, int seconds);
+
+// Stops watching a descriptor for write readiness.
+int holder_remove_write(int queue, int fd);
+
+// Waits for events; returns how many, or -1 with errno.
 int holder_wait(int queue, struct holder_event *events, int capacity);

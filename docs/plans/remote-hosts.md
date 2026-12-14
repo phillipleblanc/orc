@@ -1,6 +1,7 @@
 # Plan: remote hosts
 
-Status: not started. Phase 1 is next.
+Status: phase 1 builds and runs the runtime on Linux (`scripts/build-linux-runtime.sh`, see
+[development](../development.md#linux-runtime)); it has not yet run on a real host. Phase 2 is next.
 
 Agents keep working on another machine while this Mac is asleep, offline or travelling. Several Orc runtimes join one
 group. One of them, the **primary**, is a machine that stays on (a Linux box at home); every other runtime, this Mac
