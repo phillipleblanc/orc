@@ -430,8 +430,9 @@ member only over that connection.
   (`queued`) and the last 20 that could not be delivered (`failures`).
 - **The connection:** a member streams `host.link` (`name`, `protocol`). The primary answers `hello` with its
   name, then sends `state` (every other host's rows, with `online` and `lastSeenAt`) whenever the group changes,
-  and `request` (`id`, `method`, `params`) for requests forwarded to the member, which answers each with
-  `host.reply`. A member sends its own rows with `host.publish` when they change (checked every 3 s), and
+  and `request` (`id`, `method`, `params`, `origin`) for requests forwarded to the member, which answers each with
+  `host.reply`. `origin` names the host that asked: the primary itself, or the member whose `host.forward` it
+  relays, as its grant names it. A member sends its own rows with `host.publish` when they change (checked every 3 s), and
   asks the primary to run a request on itself or another member with `host.forward` (`host`, `method`,
   `params`). Only `host` grants use these, a primary refuses `host.link` from a member on another
   `GROUP_PROTOCOL` with `incompatible`, and a member reconnects with backoff from 1 to 30 s.
@@ -456,6 +457,28 @@ member only over that connection.
   (keeping it until it is connected), and the primary keeps the last 50 from every host, numbered, and sends
   each to the members other than its sender. A member's `host.link` carries `since`, the number of the last one
   it was sent, and the primary sends it what came after. Each runtime shows another host's as `SESSION@HOST`.
+- **Commands** (`exec.ts`, `orc exec`): `exec.start` (`argv`, `cwd`, `project`, `timeoutMs`, `stdin`,
+  `session`, `host`, `whenOnline`) starts a command without a terminal, in its own process group, in the login
+  environment sessions get. It starts in `cwd` (absolute, or under `~`), else in the folder of the host's
+  project named `project` (the caller's project's name), else the home folder, and is killed with its process
+  group after `timeoutMs` (default 120 000, at most 3 600 000). It returns `id`; `exec.write` (`id`, `data` in
+  base64, `end`) passes standard input and answers `open: false` once the command no longer reads it, and
+  `exec.read` (`id`, `stdout` and `stderr` offsets, `waitMs` up to 20 000) returns up to 1 MiB of each stream
+  in base64 after the offsets, waiting for some, then `done` with `exitCode` (128 + the signal's number for a
+  signal), `signal` and `timedOut` once all of it has been read. Reading from an offset gives up what comes
+  before it; past 8 MiB unread, the command waits for its reader, and a command whose output nobody reads for
+  a minute is killed. A command that cannot start reads as exiting 127 (not found) or 126. With `whenOnline`,
+  a command for a host that is not reachable waits in `exec-queue.json`, without standard input, for up to
+  2 hours; it is sent at most once, and its exit status and the last 4 000 bytes of each stream come back to
+  the agent session named `session` as a message from `orc`.
+- **What other hosts start:** `exec.start`, `terminal.create` and `agent.spawn` from another host (a forwarded
+  request's `origin`, or a `host` grant calling directly) follow this host's policy for that host, in
+  `host-commands.json`: `allowed` (the default), `ask` or `off`. `off` refuses with `denied`. `ask` refuses
+  with `needs_approval`, posts a notification (shared with the group) and keeps the request for an hour;
+  `exec.approve` (`id`, `allow`) approves it to run once if asked again within the hour, or refuses it.
+  `exec.configure` (`host`, `policy`) sets a policy; it and `exec.approve` refuse requests from other hosts.
+  `exec.settings` returns each host's `policy`, the `approvals` waiting and the last 200 requests
+  (`host-commands-log.json`), newest first, each with `from`, `session`, `summary`, `cwd` and `result`.
 
 ## Rex
 

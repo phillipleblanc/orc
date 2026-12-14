@@ -60,9 +60,63 @@ pub fn host(mut options: Args, json: bool) -> Result<()> {
             let result = runtime::call("host.rename", json!({ "name": options.words[0] }), 15)?;
             if json { emit(&result) } else { println!("{}", host_list_text(&result)) }
         }
-        _ => fail!("Usage: orc host [list|invite|join|name]"),
+        "commands" => {
+            let result = match options.len() {
+                0 => runtime::call("exec.settings", json!({}), 15)?,
+                2 => runtime::call("exec.configure", json!({ "host": options.words[0], "policy": options.words[1] }), 15)?,
+                _ => fail!("Usage: orc host commands [HOST allowed|ask|off] [--json]"),
+            };
+            if json { emit(&result) } else { println!("{}", host_commands_text(&result)) }
+        }
+        "approve" | "deny" => {
+            if options.len() != 1 {
+                fail!("Usage: orc host {action} ID [--json]");
+            }
+            let result = runtime::call("exec.approve", json!({ "id": options.words[0], "allow": action == "approve" }), 15)?;
+            if json {
+                emit(&result);
+            } else if action == "approve" {
+                println!("Approved. It runs once if asked again within the hour.");
+            } else {
+                println!("Refused.");
+            }
+        }
+        _ => fail!("Usage: orc host [list|invite|join|name|commands|approve|deny]"),
     }
     Ok(())
+}
+
+/// What other hosts may start here, what waits for the owner's approval, and what they started, from `exec.settings`.
+fn host_commands_text(result: &Value) -> String {
+    let list = |key: &str| result.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
+    let text = |value: &Value, key: &str| safe(value.get(key).and_then(Value::as_str).unwrap_or(""));
+    let asker = |value: &Value| match value.get("session").and_then(Value::as_str) {
+        Some(session) => format!("{} · {}", text(value, "from"), safe(session)),
+        None => text(value, "from"),
+    };
+    let mut lines = vec!["What other hosts may start here (allowed, ask each time, or off):".to_string()];
+    let hosts = list("hosts");
+    if hosts.is_empty() {
+        lines.push("  no other hosts".into());
+    }
+    lines.extend(hosts.iter().map(|host| format!("  {}\t{}", text(host, "name"), text(host, "policy"))));
+    let approvals = list("approvals");
+    if !approvals.is_empty() {
+        lines.push("Waiting for approval (orc host approve|deny ID):".into());
+        lines.extend(approvals.iter().map(|approval| {
+            let state = if approval.get("approved").and_then(Value::as_bool) == Some(true) { "approved, not run yet" } else { "waiting" };
+            format!("  {}\t{}\t{}\t{state}", text(approval, "id"), asker(approval), text(approval, "summary"))
+        }));
+    }
+    let log = list("log");
+    if !log.is_empty() {
+        lines.push("Recent:".into());
+        lines.extend(log.iter().take(20).map(|entry| {
+            let at = entry.get("at").and_then(Value::as_f64).map(since_text).unwrap_or_default();
+            format!("  {at}\t{}\t{}\t{}", asker(entry), text(entry, "summary"), text(entry, "result"))
+        }));
+    }
+    lines.join("\n")
 }
 
 /// This runtime's place in its group and the hosts it knows, from `host.list`.

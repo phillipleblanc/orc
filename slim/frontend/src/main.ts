@@ -17,6 +17,7 @@ import { briefSources } from './brief/sources.ts'
 import { briefModels, writeBrief } from './brief/writer.ts'
 import { Catalog } from './catalog.ts'
 import { clientEventMethods } from './client-events.ts'
+import { CommandQueue, HostCommands } from './exec.ts'
 import { Group } from './group.ts'
 import { addressedHandlers, groupAdminHandlers, groupHandlers } from './group-methods.ts'
 import { createHandlers, createSessionStreams } from './methods.ts'
@@ -157,9 +158,28 @@ const usage = new UsageService({
     return fetchAgyUsage(env, resolveExecutable('agy', env))
   }
 })
+// Commands run here for `orc exec`, and the owner's say over what other hosts of the group start here.
+const hostCommands = new HostCommands({
+  profile, log,
+  name: () => group.name,
+  hosts: () => group.others(),
+  projects: () => projects.list(),
+  // Shown here and on the other hosts, since a host without a desktop has nobody to show it to.
+  ask: (text) => {
+    const { notification } = notifications.post(null, text)
+    group.share({ session: null, message: notification.message, at: notification.at })
+  }
+})
+await hostCommands.load()
 // Briefs, pull requests, usage and the host's files are for the owner: served on the local socket and to runtime-scope
 // devices. Phones get only what `mobileHandlers` lists.
 const ownerHandlers: Handlers = {
+  'exec.start': (params, context) => hostCommands.start(params, context),
+  'exec.write': (params) => hostCommands.write(params),
+  'exec.read': (params) => hostCommands.read(params),
+  'exec.settings': () => hostCommands.settings(),
+  'exec.configure': (params, context) => hostCommands.configure(params, context),
+  'exec.approve': (params, context) => hostCommands.approve(params, context),
   ...hostDataHandlers({ store, catalog, projects }),
   ...orderHandlers(order),
   'brief.list': () => ({ briefs: briefs.list() }),
@@ -215,14 +235,18 @@ const durableSocketOf = (name: string) => {
 }
 const durableChat = durableChatMethods(durableSocketOf, subscriptions)
 const rawHandlers = { ...createHandlers(runtime), ...mobileTerminal.handlers, ...clientEvents.handlers, ...phonePage.handlers(), ...durableChat.handlers }
+rawHandlers['terminal.create'] = hostCommands.governed('terminal.create', rawHandlers['terminal.create'],
+  (params) => `a session${params.name ? ` ${params.name}` : ''}${typeof params.command === 'string' && params.command ? ` running ${params.command}` : ''}`)
+rawHandlers['agent.spawn'] = hostCommands.governed('agent.spawn', rawHandlers['agent.spawn'],
+  (params) => `a ${params.agent ?? ''} agent${params.name ? ` ${params.name}` : ''}`)
 // A sandboxed agent's `orc` reaches a few of these, always as itself.
 sandboxes.serve(sandboxService({ store, projects, sandboxes, handlers: { ...rawHandlers, ...ownerHandlers }, profile, log }))
 // The runtimes this one shares sessions with (see group.ts): requests about another host's sessions go there.
 const groupContext = { connectionId: 'group', scope: 'local' as const, onClose: () => {} }
-const local = async (method: string, params: Record<string, any>): Promise<any> => {
+const local = async (method: string, params: Record<string, any>, origin?: string): Promise<any> => {
   const handler = rawHandlers[method] ?? ownerHandlers[method]
   if (!handler) throw new RpcError('method_not_found', `Unknown method: ${method}`)
-  return handler(params, groupContext)
+  return handler(params, origin ? { ...groupContext, origin } : groupContext)
 }
 const group = new Group({
   profile, devices, publicKeyB64: Buffer.from(keypair.publicKey).toString('base64'), local, log,
@@ -242,9 +266,26 @@ const group = new Group({
   })
 })
 await group.load()
+// `orc exec --when-online`: commands waiting for their host, whose results go back to the agents that asked.
+const commandQueue = new CommandQueue({
+  profile, log,
+  reachable: (host) => group.reachable(host),
+  call: (host, method, params) => group.forward(host, method, params),
+  isAgent: (name) => {
+    const session = store.get(name)
+    return Boolean(session && agents.isAgent(session))
+  },
+  deliver: async (name, text) => {
+    const session = store.get(name)
+    if (!session) throw new Error(`${name} has ended`)
+    await agents.deliver(session, text, 'orc')
+  }
+})
+await commandQueue.load()
+group.on('change', () => void commandQueue.flush())
 const isLocal = (target: string) => store.get(target) !== undefined
 const handlers = addressedHandlers(group, rawHandlers, isLocal)
-const addressedOwnerHandlers = addressedHandlers(group, ownerHandlers, isLocal)
+const addressedOwnerHandlers = addressedHandlers(group, ownerHandlers, isLocal, (host, params) => commandQueue.add(host, params))
 const groupMethods = groupHandlers(group)
 const streaming = {
   ...groupMethods.streaming,
@@ -342,6 +383,8 @@ async function shutdown(): Promise<void> {
   if (stopping) return
   stopping = true
   group.stop()
+  hostCommands.close()
+  commandQueue.close()
   await bootRecord.save()
   await rpc.close()
   await websocket.close()

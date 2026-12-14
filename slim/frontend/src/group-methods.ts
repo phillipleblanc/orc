@@ -9,17 +9,18 @@ const ADDRESSED: Record<string, string> = {
   'agent.send': 'to', 'agent.status': 'name', 'agent.wait': 'name',
   'brief.refresh': 'name', 'brief.dismiss': 'name', 'pr.watch': 'name', 'pr.unwatch': 'name'
 }
-/** Methods that make something on the host their `host` parameter names. */
-const ON_HOST = ['terminal.create', 'agent.spawn', 'repo.add', 'mcp.list']
+/** Methods that make something on the host their `host` parameter names, or act on a command running there. */
+const ON_HOST = ['terminal.create', 'agent.spawn', 'repo.add', 'mcp.list', 'exec.write', 'exec.read']
 /** Lists that include every host's rows when asked with `hosts: true`. */
 const LISTS: Record<string, keyof HostRows> = { 'terminal.list': 'terminals', 'agent.list': 'agents', 'brief.list': 'briefs', 'repo.list': 'repos' }
 
 /**
  * Wraps `raw` so that requests reach the host they are about. A session is named `NAME@HOST`, or by a name only
  * one host has; a name this runtime has means its own session. A message to a host that is offline waits until
- * it is back.
+ * it is back, and so does a command asked to (`whenOnline`), through `queue`.
  */
-export function addressedHandlers(group: Group, raw: Handlers, isLocal: (target: string) => boolean): Handlers {
+export function addressedHandlers(group: Group, raw: Handlers, isLocal: (target: string) => boolean,
+  queue?: (host: string, params: Record<string, any>) => Promise<unknown>): Handlers {
   const send = async (host: string, method: string, params: Record<string, any>) => {
     // A message says where its sender runs, so the agent can answer it.
     const forwarded = method === 'agent.send' ? { ...params, from: senderHere(group, params.from) } : params
@@ -58,6 +59,18 @@ export function addressedHandlers(group: Group, raw: Handlers, isLocal: (target:
       if (typeof host !== 'string' || !host || host === group.name) return handler(rest, context)
       if (!group.knows(host)) throw new RpcError('unknown_host', `there is no host ${host} in this group`)
       return group.forward(host, method, rest)
+    }
+  }
+  // A command is sent at most once: one for a host that is away waits only when the caller asks, and is never sent
+  // again once it has been.
+  if (raw['exec.start']) {
+    const start = raw['exec.start']
+    wrapped['exec.start'] = (params, context) => {
+      const { host, whenOnline, ...rest } = params
+      if (typeof host !== 'string' || !host || host === group.name) return start(rest, context)
+      if (!group.knows(host)) throw new RpcError('unknown_host', `there is no host ${host} in this group`)
+      if (whenOnline === true && queue && !group.reachable(host)) return queue(host, rest)
+      return group.forward(host, 'exec.start', rest)
     }
   }
   // A notification a session here asks for is shown on every host.

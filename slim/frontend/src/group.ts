@@ -36,8 +36,8 @@ export type GroupOptions = {
   profile: string
   devices: Devices
   publicKeyB64: string
-  /** Runs a request on this runtime alone, never forwarding it. */
-  local: (method: string, params: Record<string, any>) => Promise<any>
+  /** Runs a request on this runtime alone, never forwarding it; `origin` names the host that asked, when another did. */
+  local: (method: string, params: Record<string, any>, origin?: string) => Promise<any>
   /** This runtime's own rows. */
   snapshot: () => Promise<HostRows>
   /** Shows a notification another host's session asked for. */
@@ -145,6 +145,19 @@ export class Group extends EventEmitter {
     return this.options.devices.all().filter((device) => deviceKind(device) === 'host').map((device) => device.name)
   }
 
+  /** The other hosts of the group, including any invited that have not joined yet. */
+  others(): string[] {
+    return [...new Set([...this.records.keys(), ...this.invited()])].filter((name) => name !== this.name)
+  }
+
+  /** Whether a request for `host` would be sent now. */
+  reachable(host: string): boolean {
+    if (host === this.name) return true
+    const primary = this.config.primary
+    if (!primary) return this.members.has(host)
+    return Boolean(this.client && !this.client.closed) && (host === primary.name || this.records.get(host)?.online === true)
+  }
+
   /** The other hosts whose last known sessions include one named or with the handle `target`. */
   hostsWith(target: string): string[] {
     return [...this.records.values()].filter((record) => record.terminals.some((row) => row.title === target || row.handle === target)).map((record) => record.name)
@@ -231,16 +244,18 @@ export class Group extends EventEmitter {
 
   /**
    * Runs `method` on `host`: here, on a member over its connection, or through the primary. Rejects with
-   * `offline` when the host cannot be reached now and `unknown_host` when the group has none of that name.
+   * `offline` when the host cannot be reached now and `unknown_host` when the group has none of that name. The host
+   * that runs it is told `origin` asked; a member's requests reach other hosts through the primary, which says which
+   * member asked.
    */
-  async forward(host: string, method: string, params: Record<string, any>): Promise<any> {
+  async forward(host: string, method: string, params: Record<string, any>, origin = this.name): Promise<any> {
     if (host === this.name) return this.options.local(method, params)
     const timeout = Math.max(FORWARD_TIMEOUT_MS, Number(params.timeoutMs ?? 0) + 30_000)
     if (this.config.primary) {
       if (!this.client || this.client.closed) throw new RpcError('offline', `${host} is offline`)
       return this.client.request('host.forward', { host, method, params }, timeout)
     }
-    if (this.members.has(host)) return this.ask(host, method, params, timeout)
+    if (this.members.has(host)) return this.ask(host, method, params, timeout, origin)
     if (this.records.has(host) || this.invited().includes(host)) throw new RpcError('offline', `${host} is offline`)
     throw new RpcError('unknown_host', `there is no host ${host} in this group`)
   }
@@ -373,12 +388,12 @@ export class Group extends EventEmitter {
 
   /** `host.forward`: a member's request for this host or another member. */
   relay(params: Record<string, any>, context: CallContext): Promise<any> {
-    this.memberName(context)
+    const from = this.memberName(context)
     const host = String(params.host ?? '')
     const method = String(params.method ?? '')
     const forwarded = params.params && typeof params.params === 'object' ? params.params : {}
-    if (host === this.name) return this.options.local(method, forwarded)
-    return this.forward(host, method, forwarded)
+    if (host === this.name) return this.options.local(method, forwarded, from)
+    return this.forward(host, method, forwarded, from)
   }
 
   private memberName(context: CallContext): string {
@@ -388,7 +403,7 @@ export class Group extends EventEmitter {
     return device.name
   }
 
-  private ask(name: string, method: string, params: Record<string, any>, timeout: number): Promise<any> {
+  private ask(name: string, method: string, params: Record<string, any>, timeout: number, origin: string): Promise<any> {
     const member = this.members.get(name)
     if (!member) return Promise.reject(new RpcError('offline', `${name} is offline`))
     const id = randomUUID()
@@ -398,7 +413,7 @@ export class Group extends EventEmitter {
         reject(new RpcError('timeout', `${name} did not answer ${method} in time`))
       }, timeout)
       member.pending.set(id, { resolve, reject, timer })
-      member.emit({ type: 'request', id, method, params })
+      member.emit({ type: 'request', id, method, params, origin })
     })
   }
 
@@ -464,7 +479,7 @@ export class Group extends EventEmitter {
         if (this.outbox.length) void this.flush()
         return
       case 'request':
-        void this.options.local(String(event.method), event.params ?? {}).then(
+        void this.options.local(String(event.method), event.params ?? {}, typeof event.origin === 'string' && event.origin ? event.origin : this.config.primary?.name ?? 'primary').then(
           (result) => client.request('host.reply', { id: event.id, ok: true, result }),
           (error) => client.request('host.reply', { id: event.id, ok: false, error: { code: (error as RpcError).code ?? 'internal_error', message: (error as Error).message } })
         ).catch(() => {})

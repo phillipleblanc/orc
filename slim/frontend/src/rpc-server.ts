@@ -14,6 +14,8 @@ export class RpcError extends Error {
 export type CallContext = {
   connectionId: string
   scope: 'local' | 'runtime' | 'mobile'
+  /** The host of this runtime's group a forwarded request came from. */
+  origin?: string
   /** Runs when the caller's connection closes. */
   onClose(handler: () => void): void
 }

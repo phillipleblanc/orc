@@ -13,13 +13,16 @@ const STRIPPED_KEYS = new Set([
  * `ORC_RUNTIME_DIR` its runtime profile, so `orc` run inside the session reaches the same runtime.
  */
 export function sessionEnvironment(base: Record<string, string | undefined>, name: string, extra: Record<string, string> = {}): Record<string, string> {
+  return { ...commandEnvironment(base), TERM: 'xterm-256color', COLORTERM: 'truecolor', ...extra, ORC_SESSION_NAME: name }
+}
+
+/** The environment of a command that runs without a terminal or a session, such as one `orc exec` runs. */
+export function commandEnvironment(base: Record<string, string | undefined>, extra: Record<string, string> = {}): Record<string, string> {
   const env: Record<string, string> = {}
   for (const [key, value] of Object.entries(base)) {
     if (value === undefined || STRIPPED_KEYS.has(key) || STRIPPED_PREFIXES.some((prefix) => key.startsWith(prefix))) continue
     env[key] = value
   }
-  env.TERM = 'xterm-256color'
-  env.COLORTERM = 'truecolor'
   env.LANG ??= 'en_US.UTF-8'
-  return { ...env, ...extra, ORC_SESSION_NAME: name }
+  return { ...env, ...extra }
 }

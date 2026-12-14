@@ -25,6 +25,7 @@ pub fn run(args: Vec<String>) -> Result<i32> {
         "agent" => return agents::agent(rest),
         "wake" => return agents::wake(rest),
         "hook" => return misc::hook(rest),
+        "exec" => return crate::exec::exec(rest),
         "mcp" => return misc::mcp(rest),
         _ => {}
     }
@@ -474,6 +475,10 @@ orc host [list] [--json]                  This runtime's group: its hosts and wh
 orc host invite NAME --address ADDRESS    On the primary, a link for a new host that reaches it at ADDRESS
 orc host join [LINK] --name NAME          Join the group whose primary issued LINK, as NAME
 orc host name NAME                        Name this host in its group (a primary, or a host not in one)
+orc host commands [HOST allowed|ask|off]  What other hosts may start here, what waits for approval, and the log
+orc host approve|deny ID                  Answer another host's request that waits for approval
+orc exec --host HOST [--cwd PATH] [--timeout SECONDS] [--json] [--when-online] -- COMMAND...
+                                          Run COMMAND on another host and exit with its status (255: Orc failed)
 orc projects [--host HOST] [--json]      List projects
 orc projects add PATH [--default]        Register a project folder
 orc projects remove SELECTOR [--json]    Forget a project with no sessions; its folder is unchanged

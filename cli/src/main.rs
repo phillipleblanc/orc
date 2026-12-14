@@ -7,6 +7,7 @@ mod config;
 mod crypto;
 mod devices;
 mod error;
+mod exec;
 mod frames;
 mod herdr;
 mod hosts;

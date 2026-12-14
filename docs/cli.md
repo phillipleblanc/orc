@@ -72,7 +72,7 @@ Runtimes on several machines can form a group, so agents keep working on one mac
 orc host invite laptop --address 192.168.1.20   # On the primary: a link for a host named laptop
 pbpaste | orc host join --name laptop           # On that host: join with the copied link
 orc host                                        # This host's group, and which hosts are reachable
-orc host name zephyrus                          # Name this host in its group (the primary, or before joining)
+orc host name home-server                       # Name this host in its group (the primary, or before joining)
 orc list                                        # Every host's sessions, with a HOST column
 orc agent send fix-ci@primary-name < msg.md     # NAME@HOST names a session on another host
 orc close fix-ci@primary-name
@@ -80,9 +80,17 @@ orc agent spawn claude fix-ci --host primary-name --project spiceai < brief.md
 orc attach fix-ci@primary-name                  # Attach to a session on the primary
 orc new claude --host primary-name --project spiceai
 orc projects add /home/me/code/spiceai --host primary-name
+orc exec --host primary-name -- make test       # Run a command there; exits with its status
+orc exec --host primary-name --json -- git status --short
+orc host commands laptop ask                    # What laptop starts here waits for your approval
+orc host approve 3f2a91c0                       # Let a waiting request run once
 ```
 
 `--address` is how the new host reaches the primary. The link gives full control of the primary's sessions; join reads it from standard input when it is not given, to keep it out of your shell's history. A name only one other host has reaches that host's session, and a name this host has means its own; a name several other hosts have must say which. An unreachable host's sessions are listed as it last reported them, marked offline, and a message sent to one of them waits until the host is back. A notification a session asks for with `orc notify` shows on every host, titled `SESSION@HOST`; one sent while a host was away shows when it is back. A member attaches to, starts sessions on and adds projects to its primary directly; another member's sessions are attached to from that member or from the primary. `--host` with `orc new` needs `--project`, a project of that host. On a Linux host, the `orc` for agents also has `orc host` and `orc host invite`.
+
+`orc exec` runs a command on another host of the group, without a terminal, in the login environment sessions get there. It starts in the folder `--cwd` names, else in that host's project with the name of the project you are in, else the home folder. Standard input passes through, and standard output and standard error stay apart. The command is stopped after `--timeout` seconds (120 by default, at most 3600). `orc exec` exits with the command's status, or 255 when Orc itself fails: the host is offline or unknown, it refused, the request waits for approval, or the command timed out. `--json` prints one object instead, with `stdout`, `stderr`, `exitCode` and `error`: null, or `{code, message}` with code `offline`, `unknown_host`, `denied`, `needs_approval`, `timeout`, `invalid_argument` or `failed`. A command runs at most once; Orc never retries it. In an agent session, `--when-online` makes a command for a host that is offline wait until the host is back, for up to 2 hours, and sends the agent the result as a message; such a command gets no standard input.
+
+Each host decides what the others may start on it, commands and sessions alike: Allowed (the default), Ask each time, or Off, in Orc's Devices sheet or with `orc host commands HOST allowed|ask|off`. Under Ask each time, a request fails at once with `needs_approval` and the host's owner is notified; once they approve it (Allow Once in the Devices sheet, or `orc host approve ID` on that host), the same request runs if it is asked again within the hour. The Devices sheet and `orc host commands` show what other hosts started and who asked. The start folder is not a boundary: a command can go wherever the host's user can.
 
 ## Rex
 

@@ -74,6 +74,8 @@ struct DeviceGroup: Identifiable, Equatable {
     @Published private(set) var phones: PhonePairingStatus?
     @Published private(set) var computers: DesktopPairingStatus?
     @Published private(set) var hosts: [RemoteHost] = []
+    /// What other hosts of this Mac's group may start on it; nil on a runtime without a say over it.
+    @Published private(set) var commands: HostCommandSettings?
     @Published private(set) var loaded = false
     @Published var error: String?
     /// The Mac Orc shows, when it is another one; phones and computers are paired on the Mac whose runtime it is.
@@ -88,6 +90,9 @@ struct DeviceGroup: Identifiable, Equatable {
         DeviceBand.groups(phones: phones?.devices ?? [], computers: computers?.devices ?? [], hosts: hosts, now: now)
     }
 
+    /// Whether this Mac is in a group or another host has asked something of it.
+    var hasHostCommands: Bool { commands.map { !$0.hosts.isEmpty || !$0.log.isEmpty } ?? false }
+
     var connectedCount: Int { (phones?.devices.filter(\.connected).count ?? 0) + (computers?.devices.filter(\.connected).count ?? 0) }
     var pairedCount: Int { (phones?.devices.filter(\.isPaired).count ?? 0) + (computers?.devices.filter(\.isPaired).count ?? 0) }
 
@@ -98,14 +103,24 @@ struct DeviceGroup: Identifiable, Equatable {
             async let phoneStatus = PhonePairingService.status()
             async let computerStatus = DesktopPairingService.status()
             let (phones, computers) = try await (phoneStatus, computerStatus)
+            let commands = try? await HostCommandsService.settings()
             guard !Task.isCancelled else { return }
             self.phones = phones
             self.computers = computers
+            self.commands = commands
             if !quiet { error = nil }
         } catch {
             if !quiet { self.error = error.localizedDescription }
         }
         loaded = true
+    }
+
+    func setPolicy(_ policy: HostCommandPolicy, for host: String) async {
+        do { commands = try await HostCommandsService.configure(host: host, policy: policy) } catch { self.error = error.localizedDescription }
+    }
+
+    func answer(_ approval: HostCommandSettings.Approval, allow: Bool) async {
+        do { commands = try await HostCommandsService.answer(approval.id, allow: allow) } catch { self.error = error.localizedDescription }
     }
 
     /// Revokes phones' and computers' grants, and forgets Macs this one shows.
@@ -278,13 +293,18 @@ private struct DeviceList: View {
                 }
                 if !model.loaded {
                     ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if groups.isEmpty {
+                } else if groups.isEmpty && !model.hasHostCommands {
                     empty
                 } else {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 0) {
                             ForEach(groups) { group in
                                 band(group, now: context.date)
+                            }
+                            if let commands = model.commands, model.hasHostCommands {
+                                HostCommandsSection(commands: commands, theme: theme, now: context.date,
+                                                    configure: { host, policy in Task { await model.setPolicy(policy, for: host) } },
+                                                    answer: { approval, allow in Task { await model.answer(approval, allow: allow) } })
                             }
                             if let shown = model.shownMac {
                                 Text("Phones and computers pair with the Mac whose sessions Orc shows; \(shown.name)'s are in its own Devices sheet.")
@@ -361,6 +381,93 @@ private struct DeviceList: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// What the other hosts of this Mac's group may start on it, the requests waiting for an answer, and what they started.
+struct HostCommandsSection: View {
+    let commands: HostCommandSettings
+    let theme: TerminalTheme
+    let now: Date
+    let configure: (String, HostCommandPolicy) -> Void
+    let answer: (HostCommandSettings.Approval, Bool) -> Void
+    @State private var showsLog = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("Commands from other hosts").font(.system(size: 12.5, weight: .semibold))
+                if !commands.approvals.isEmpty {
+                    Text("\(commands.approvals.count) waiting").font(.system(size: 12)).foregroundStyle(theme.warning)
+                }
+            }
+            .padding(.horizontal, 8).padding(.top, 16)
+            Text("Whether agents on another host may run commands and start sessions on this Mac.")
+                .font(.system(size: 12)).foregroundStyle(theme.secondaryText).padding(.horizontal, 8).padding(.top, 2).padding(.bottom, 4)
+            ForEach(commands.hosts) { host in
+                HStack(spacing: 10) {
+                    Image(systemName: "server.rack").font(.system(size: 13)).foregroundStyle(theme.secondaryText).frame(width: 20)
+                        .accessibilityHidden(true)
+                    Text(host.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                    Spacer(minLength: 8)
+                    Picker("Commands from \(host.name)", selection: Binding(get: { host.policy }, set: { configure(host.name, $0) })) {
+                        ForEach(HostCommandPolicy.allCases) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.menu).labelsHidden().fixedSize()
+                }
+                .padding(.horizontal, 8).frame(height: 36)
+            }
+            ForEach(commands.approvals) { approval in
+                HStack(spacing: 10) {
+                    Image(systemName: "questionmark.circle").font(.system(size: 13)).foregroundStyle(theme.warning).frame(width: 20)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("\(asker(approval.from, approval.session)) asks to run").font(.system(size: 12)).foregroundStyle(theme.secondaryText)
+                        Text(approval.summary).font(.system(size: 12, design: .monospaced)).lineLimit(2).truncationMode(.middle).textSelection(.enabled)
+                    }
+                    Spacer(minLength: 8)
+                    if approval.approved {
+                        Text("Runs once if asked again").font(.system(size: 12)).foregroundStyle(theme.secondaryText)
+                    } else {
+                        HStack(spacing: 6) {
+                            Button("Deny") { answer(approval, false) }
+                            Button("Allow Once") { answer(approval, true) }
+                                .help("It runs if \(approval.from) asks again within the hour")
+                        }
+                        .controlSize(.small)
+                    }
+                }
+                .padding(.horizontal, 8).padding(.vertical, 6)
+            }
+            if !commands.log.isEmpty {
+                DisclosureGroup(isExpanded: $showsLog) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(commands.log.prefix(30)) { entry in
+                            let at = Date(timeIntervalSince1970: entry.at / 1000)
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text(DeviceDates.relative(at, now: now)).font(.system(size: 11.5)).foregroundStyle(theme.secondaryText)
+                                    .frame(width: 92, alignment: .leading)
+                                    .help(at.formatted(date: .abbreviated, time: .standard))
+                                Text(asker(entry.from, entry.session)).font(.system(size: 11.5)).lineLimit(1)
+                                Text(entry.summary).font(.system(size: 11.5, design: .monospaced)).lineLimit(1).truncationMode(.middle)
+                                    .help([entry.summary, entry.cwd.map { "in \($0)" }].compactMap { $0 }.joined(separator: "\n"))
+                                Spacer(minLength: 8)
+                                Text(entry.result).font(.system(size: 11.5)).foregroundStyle(theme.secondaryText).lineLimit(1)
+                            }
+                            .padding(.vertical, 3)
+                        }
+                    }
+                    .padding(.leading, 30).padding(.top, 2)
+                } label: {
+                    Text("What other hosts started here").font(.system(size: 12))
+                }
+                .padding(.horizontal, 8).padding(.top, 6)
+            }
+        }
+    }
+
+    private func asker(_ host: String, _ session: String?) -> String {
+        session.map { "\(host) · \($0)" } ?? host
     }
 }
 
