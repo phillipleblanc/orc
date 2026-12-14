@@ -75,15 +75,26 @@ machine first.
 
 ## Phase 3. Commands on another host
 
-- `orc exec --host HOST [--cwd PATH] [--when-online] -- COMMAND…` runs a command on another host and streams its
-  output and exit status back. It starts in the matching project's checkout on that host unless `--cwd` says
-  otherwise. Without `--when-online` it fails at once when the host is offline; with it, the command queues and the
-  result comes back to the calling agent as a message with the exit status and the end of the output, as a script
-  wake does today.
+- `orc exec --host HOST [--cwd PATH] [--timeout SECONDS] [--json] [--when-online] -- COMMAND…` runs a command on
+  another host and streams its output and exit status back. It works without a terminal, for programs that call it.
+  - COMMAND is an argv. It runs as the host runtime's user in the login environment Orc gives sessions, in the
+    matching project's checkout on that host (the home folder when there is none) unless `--cwd` says otherwise.
+  - The caller's standard input is passed through and closed at its end. Standard output and standard error stay
+    separate. Each direction carries at least 8 MiB.
+  - `--timeout` defaults to 120 s and goes up to 3600 s; at the limit the command's process group is killed.
+  - `orc exec` exits with COMMAND's status. Orc's own failures exit 255 with the reason on standard error: the host is
+    offline or unknown, the host's setting refused it, it needs approval, or it timed out. `--json` prints one object
+    instead, with `stdout`, `stderr`, `exitCode`, and `error` (null, or `{code, message}` with code `offline`,
+    `unknown_host`, `denied`, `needs_approval` or `timeout`), so a status of 255 from COMMAND is never mistaken for Orc's.
+  - Each call runs at most once; Orc never retries it.
+  - Without `--when-online` it fails at once when the host is offline; with it, the command queues and the result
+    comes back to the calling agent as a message with the exit status and the end of the output, as a script wake
+    does today.
 - Long jobs use `orc new --host HOST` or `orc agent spawn … --host HOST`, which start ordinary sessions there.
 - On the host that runs them, commands from another host are logged with who asked (`from HOST · SESSION`), shown in
-  the Devices sheet, and governed by its per-host setting. A start folder is not a boundary: a command can go
-  anywhere its user can, so the setting is the control.
+  the Devices sheet, and governed by its per-host setting. Under Ask each time, a call fails at once with
+  `needs_approval` while the host's Orc asks its user; it never waits. A start folder is not a boundary: a command
+  can go anywhere its user can, so the setting is the control.
 
 ## Phase 4. Enrolling and updating hosts
 
