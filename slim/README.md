@@ -445,18 +445,25 @@ member only over that connection.
   runtime's own host in `host`. Without it,
   they return only the runtime's own rows, untagged, as clients that know nothing of groups expect.
 - **Addressing:** `terminal.close`, `terminal.send`, `terminal.rename`, `terminal.restart`,
-  `terminal.markWaiting`, `terminal.agentStatus`, `slim.screen`, `agent.send`, `agent.status`, `agent.wait`,
-  `brief.refresh`, `brief.dismiss`, `pr.watch` and `pr.unwatch` take `NAME@HOST`, where HOST is a host the
+  `terminal.markWaiting`, `terminal.agentStatus`, `terminal.view`, `slim.screen`, `agent.send`, `agent.status`,
+  `agent.wait`, `brief.refresh`, `brief.dismiss`, `pr.watch`, `pr.unwatch` and `pr.resolve` take `NAME@HOST`
+  (or `HANDLE@HOST`), where HOST is a host the
   group knows; a session this runtime has by that name is its own, and a name only one other host has is that
   host's (`ambiguous` when several do). `terminal.create`, `agent.spawn`, `repo.add` and `mcp.list` take
   `host`. Forwarded requests fail with `offline` when the host cannot be reached now and `unknown_host` when
   the group has none of that name. `agent.send` to a host that is offline returns `{queued, id, host}` and
   waits in `group-outbox.json` until the host is reachable; a forwarded message's `from` names the sender's
-  host (`NAME@HOST`), so the agent can answer it.
-- **Attaching:** `host.connection` (`host`), on the local socket, returns where a member reaches its primary
-  directly (`endpoint`, `deviceToken`, `publicKeyB64` from the member's link), for a client of the member to
-  attach to the primary's sessions or create sessions there over its own connection; for another host it
-  returns an `error`, and `known: false` for a name the group lacks.
+  host (`NAME@HOST`), so the agent can answer it. `host.call` (`host`, `method`, `params`), for the owner,
+  forwards any request to the host and returns its result.
+- **Attaching:** a `terminal.multiplex` Subscribe for another host's terminal (`NAME@HOST`, `HANDLE@HOST`, or a
+  handle or name only one other host has) is relayed: a member subscribes on its primary's multiplex over its
+  link, and the primary subscribes on a multiplex the member serves over the same connection, whose events the
+  member sends with `host.stream`. A member's subscriptions take stream ids below 2^31 and the primary's take
+  ids from 2^31 up. Frames and events come back under the client's own stream id; a stream whose host goes away
+  ends with an `offline` Error frame, and a subscription to a host that is unreachable is refused with one.
+  `host.connection` (`host`), on the local socket, returns where a member reaches its primary directly
+  (`endpoint`, `deviceToken`, `publicKeyB64` from the member's link); for another host it returns an `error`, and
+  `known: false` for a name the group lacks.
 - **Notifications:** a session's `notify.post` is shared with the group: a member sends it with `host.notify`
   (keeping it until it is connected), and the primary keeps the last 50 from every host, numbered, and sends
   each to the members other than its sender. A member's `host.link` carries `since`, the number of the last one

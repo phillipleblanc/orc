@@ -7,7 +7,8 @@ import { deviceKind, pairingLink, type Devices } from './devices.ts'
 import { writeJsonFile } from './json-file.ts'
 import { parsePairingLink, PeerClient } from './peer-client.ts'
 import { RpcError, type CallContext } from './rpc-server.ts'
-import type { StreamContext } from './websocket-server.ts'
+import { FORWARD_STREAMS, RelayChannel, REVERSE_STREAMS, type RelaySink, type RelayStream, type TerminalRelay } from './terminal-relay.ts'
+import type { StreamContext, StreamingHandler } from './websocket-server.ts'
 
 /** The version of the conversation between a group's primary and its members. Both sides must speak the same. */
 export const GROUP_PROTOCOL = 1
@@ -30,7 +31,12 @@ export type SharedNote = { session: string | null; message: string; at: number }
 type Note = { seq: number; from: string; note: SharedNote }
 type Failure = { host: string; method: string; target: string; error: string; at: number }
 type Pending = { resolve: (value: any) => void; reject: (error: Error) => void; timer: NodeJS.Timeout }
-type Member = { emit: (event: Record<string, unknown>) => void; pending: Map<string, Pending>; end: () => void }
+type Member = {
+  emit: (event: Record<string, unknown>) => void; pending: Map<string, Pending>; end: () => void
+  context: StreamContext
+  /** The primary's subscriptions to the member's terminals, over the member's connection. */
+  terminals: RelayChannel | null
+}
 
 export type GroupOptions = {
   profile: string
@@ -47,6 +53,8 @@ export type GroupOptions = {
   /** Shows a notification another host's session asked for. */
   inject: (host: string, note: SharedNote) => void
   log: (line: string) => void
+  /** A member's `terminal.multiplex` for its primary, which never relays on: the primary's way to this host's terminals. */
+  terminals?: StreamingHandler
 }
 
 const EMPTY_ROWS: HostRows = { terminals: [], agents: [], briefs: [], repos: [] }
@@ -76,6 +84,8 @@ export class Group extends EventEmitter {
   private stopped = false
   // A member's connection to its primary.
   private client: PeerClient | null = null
+  /** A member's subscriptions to terminals through its primary, over `client`. */
+  private terminalsVia: { client: PeerClient; channel: RelayChannel } | null = null
   /** The link a member is connecting with now. */
   private connecting: string | null = null
   private backoff = RECONNECT_MIN_MS
@@ -166,6 +176,51 @@ export class Group extends EventEmitter {
   /** The other hosts whose last known sessions include one named or with the handle `target`. */
   hostsWith(target: string): string[] {
     return [...this.records.values()].filter((record) => record.terminals.some((row) => row.title === target || row.handle === target)).map((record) => record.name)
+  }
+
+  /** How `terminal.multiplex` reaches another host's terminals: a member through its primary, the primary over a member's link. */
+  readonly terminalRoutes: TerminalRelay = {
+    route: (terminal) => {
+      if (!this.active || !terminal) return null
+      const at = terminal.lastIndexOf('@')
+      if (at > 0 && this.knows(terminal.slice(at + 1))) {
+        const host = terminal.slice(at + 1)
+        return { host: host === this.name ? undefined : host, terminal: terminal.slice(0, at) }
+      }
+      const hosts = this.hostsWith(terminal)
+      return hosts.length === 1 ? { host: hosts[0], terminal } : null
+    },
+    open: (host, request, sink) => this.openTerminal(host, request, sink)
+  }
+
+  private openTerminal(host: string, request: Record<string, unknown>, sink: RelaySink): RelayStream {
+    const primary = this.config.primary
+    if (primary) {
+      const client = this.client
+      if (!client || client.closed) throw new RpcError('offline', `${host} is offline`)
+      if (this.terminalsVia?.client !== client) {
+        const channel = new RelayChannel((frame) => client.sendBinary(frame), (id, handler) => client.onFrames(id, handler), FORWARD_STREAMS)
+        this.terminalsVia = { client, channel }
+        client.subscribe('terminal.multiplex', {}, (event) => {
+          if (event?.type === 'end' || event?.type === 'error') channel.close({ code: 'offline', message: `the connection to ${primary.name ?? 'the primary'} closed` })
+          else channel.event(event ?? {})
+        })
+      }
+      // The primary passes a terminal of another member on to it.
+      const terminal = host === primary.name ? request.terminal : `${String(request.terminal)}@${host}`
+      return this.terminalsVia.channel.open({ ...request, terminal }, sink)
+    }
+    const member = this.members.get(host)
+    if (!member) throw new RpcError(this.knows(host) ? 'offline' : 'unknown_host', this.knows(host) ? `${host} is offline` : `there is no host ${host} in this group`)
+    member.terminals ??= new RelayChannel((frame) => member.context.sendBinary(frame), (id, handler) => member.context.onFrames(id, handler), REVERSE_STREAMS)
+    return member.terminals.open(request, sink)
+  }
+
+  /** `host.stream`: an event of a terminal subscription the primary made on the member that sends it. */
+  streamEvent(params: Record<string, any>, context: CallContext): Record<string, unknown> {
+    const member = this.members.get(this.memberName(context))
+    if (params.event && typeof params.event === 'object') member?.terminals?.event(params.event)
+    return {}
   }
 
   /** `own` rows of this runtime with every other host's last known rows, each tagged with its host. */
@@ -362,10 +417,11 @@ export class Group extends EventEmitter {
     this.members.get(name)?.end()
     let end!: () => void
     const ended = new Promise<void>((resolve) => { end = resolve })
-    const member: Member = { emit, pending: new Map(), end }
+    const member: Member = { emit, pending: new Map(), end, context, terminals: null }
     this.members.set(name, member)
     context.onClose(() => {
       end()
+      member.terminals?.close({ code: 'offline', message: `${name} went offline` })
       if (this.members.get(name) !== member) return
       this.members.delete(name)
       for (const waiter of member.pending.values()) {
@@ -486,6 +542,7 @@ export class Group extends EventEmitter {
         this.scheduleReconnect()
       })
       client.subscribe('host.link', { name: this.name, protocol: GROUP_PROTOCOL, since: this.noteCursor, version: this.options.version }, (event) => this.onLinkEvent(client, event))
+      this.serveTerminals(client)
     } catch (error) {
       if (replaced()) return
       this.linkError = `cannot reach the primary: ${(error as Error).message}`
@@ -493,6 +550,23 @@ export class Group extends EventEmitter {
     } finally {
       if (this.connecting === link) this.connecting = null
     }
+  }
+
+  /** Serves the primary's subscriptions to this host's terminals over `client`, until it closes. */
+  private serveTerminals(client: PeerClient): void {
+    const serve = this.options.terminals
+    if (!serve) return
+    const name = this.config.primary?.name ?? 'primary'
+    const device = { deviceId: `host:${name}`, name, token: '', scope: 'runtime', kind: 'host', pairedAt: 0, lastSeenAt: 0 } as const
+    const context: StreamContext = {
+      connectionId: `host:${name}:${randomUUID()}`, scope: 'runtime', device,
+      sendBinary: (frame) => client.sendBinary(frame),
+      onFrames: (streamId, handler) => client.onFrames(streamId, handler),
+      onClose: (handler) => client.onClose(handler)
+    }
+    void serve({}, context, (event) => {
+      if (event.type !== 'ready') void client.request('host.stream', { event }).catch(() => {})
+    }).catch(() => {})
   }
 
   private onLinkEvent(client: PeerClient, event: Record<string, any>): void {

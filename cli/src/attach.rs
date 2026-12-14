@@ -40,7 +40,10 @@ const RESET: &str = "\x1b[?2026l\x1b[<u\x1b[=0u\x1b[?2004l\x1b[?1000l\x1b[?1002l
 
 struct Attach<'a> {
     terminal: &'a Session,
+    /// A Mac Orc views, which it connects to.
     host: Option<&'a RemoteHost>,
+    /// The host of this runtime's group that runs the terminal, through this runtime.
+    relay: Option<String>,
     pairing: Pairing,
     read_only: bool,
     reconnect: bool,
@@ -87,6 +90,9 @@ pub fn run(terminal: &Session, host: Option<&RemoteHost>, options: Options) -> R
     if !util::isatty(0) || !util::isatty(1) {
         return Err(OrcError::new("Attach needs an interactive terminal. Run it in Ghostty, or use `orc list --json`."));
     }
+    // A host of this runtime's group is reached through this runtime, which relays its terminal.
+    let relay = host.filter(|host| host.in_group).map(|host| host.name.clone());
+    let host = host.filter(|host| !host.in_group);
     let pairing = match host {
         Some(host) => host.pairing(),
         None => Pairing::load(&paths::runtime_dir())?,
@@ -95,6 +101,7 @@ pub fn run(terminal: &Session, host: Option<&RemoteHost>, options: Options) -> R
     let mut attach = Attach {
         terminal,
         host,
+        relay,
         pairing,
         read_only: options.read_only,
         reconnect: options.reconnect,
@@ -151,6 +158,14 @@ pub fn run(terminal: &Session, host: Option<&RemoteHost>, options: Options) -> R
 }
 
 impl Attach<'_> {
+    /// The terminal as the runtime this connects to addresses it.
+    fn target(&self) -> String {
+        match &self.relay {
+            Some(host) => format!("{}@{host}", self.terminal.handle),
+            None => self.terminal.handle.clone(),
+        }
+    }
+
     fn attach(&mut self, receiver: &Receiver<Ev>) -> Result<AttachExit> {
         // The remote application owns screen selection. An outer alternate screen disables scrollback and makes
         // Ghostty send arrow keys on scroll.
@@ -311,6 +326,7 @@ impl Attach<'_> {
         let events = self.events.clone();
         let pairing = self.pairing.clone();
         let host = self.host.cloned();
+        let relay = self.relay.clone();
         let handle = self.terminal.handle.clone();
         let incarnation = self.terminal.incarnation_id.clone();
         std::thread::spawn(move || {
@@ -352,7 +368,12 @@ impl Attach<'_> {
                     }
                 };
                 // Reconnecting to a replaced process must require another explicit attach.
-                let current = connection.request("terminal.list", json!({ "limit": 10000 }), 15).map_err(|e| (e, false));
+                let current = match &relay {
+                    // `host.call` is the owner's, on the local socket only.
+                    Some(relay) => runtime::call("host.call", json!({ "host": relay, "method": "terminal.list", "params": { "limit": 10000 } }), 90),
+                    None => connection.request("terminal.list", json!({ "limit": 10000 }), 15),
+                }
+                .map_err(|e| (e, false));
                 let current = match current {
                     Ok(current) => sessions::listing(&current),
                     Err(error) => {
@@ -381,7 +402,7 @@ impl Attach<'_> {
         let events = self.events.clone();
         let generation = self.generation;
         let queued = self.queued.clone();
-        let handle = self.terminal.handle.clone();
+        let handle = self.target();
         let client = json!({ "id": self.client_id, "type": "desktop" });
         std::thread::spawn(move || {
             for text in receiver {
@@ -449,7 +470,7 @@ impl Attach<'_> {
         if let Some(connection) = &self.connection {
             let _ = connection.notify(
                 "terminal.view",
-                json!({ "terminal": self.terminal.handle, "client": { "id": self.client_id }, "shown": true, "attention": "strong" }),
+                json!({ "terminal": self.target(), "client": { "id": self.client_id }, "shown": true, "attention": "strong" }),
             );
         }
     }
@@ -475,7 +496,7 @@ impl Attach<'_> {
                     capabilities["viewportOwnership"] = json!(1);
                 }
                 let payload = json!({
-                    "streamId": 1, "terminal": self.terminal.handle, "client": { "id": self.client_id, "type": "desktop" },
+                    "streamId": 1, "terminal": self.target(), "client": { "id": self.client_id, "type": "desktop" },
                     "viewport": term::viewport(), "capabilities": capabilities,
                 });
                 if let Err(error) = connection.send_frame(&Frame::new(opcode::SUBSCRIBE, 0, payload.to_string().into_bytes()).encode()) {

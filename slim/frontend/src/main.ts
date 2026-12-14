@@ -254,6 +254,7 @@ const local = async (method: string, params: Record<string, any>, origin?: strin
 }
 const group = new Group({
   profile, devices, publicKeyB64: Buffer.from(keypair.publicKey).toString('base64'), local, log, version: VERSION,
+  terminals: terminalMultiplex(store, sizes, agents),
   disconnect: (deviceId) => websocket.disconnectDevice(deviceId),
   // Another host's session's notification, shown here as SESSION@HOST.
   inject: (host, note) => {
@@ -294,7 +295,7 @@ const addressedOwnerHandlers = addressedHandlers(group, ownerHandlers, isLocal, 
 const groupMethods = groupHandlers(group)
 const streaming = {
   ...groupMethods.streaming,
-  'terminal.multiplex': terminalMultiplex(store, sizes, agents),
+  'terminal.multiplex': terminalMultiplex(store, sizes, agents, group.terminalRoutes),
   ...createSessionStreams(runtime),
   ...mobileTerminal.streaming,
   ...clientEvents.streaming,

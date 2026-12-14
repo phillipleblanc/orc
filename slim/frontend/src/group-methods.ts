@@ -5,7 +5,7 @@ import type { StreamingHandler } from './websocket-server.ts'
 /** Methods about one session, and the parameter that names it. */
 const ADDRESSED: Record<string, string> = {
   'terminal.close': 'terminal', 'terminal.send': 'terminal', 'terminal.rename': 'terminal', 'terminal.restart': 'terminal',
-  'terminal.markWaiting': 'terminal', 'terminal.agentStatus': 'terminal', 'slim.screen': 'terminal',
+  'terminal.markWaiting': 'terminal', 'terminal.agentStatus': 'terminal', 'terminal.view': 'terminal', 'slim.screen': 'terminal',
   'agent.send': 'to', 'agent.status': 'name', 'agent.wait': 'name',
   'brief.refresh': 'name', 'brief.dismiss': 'name', 'pr.watch': 'name', 'pr.unwatch': 'name', 'pr.resolve': 'name'
 }
@@ -96,9 +96,14 @@ export function addressedHandlers(group: Group, raw: Handlers, isLocal: (target:
   return { ...raw, ...wrapped }
 }
 
-/** `host.*` for the owner, on the local socket: inviting and joining. */
+/** `host.*` for the owner, on the local socket: inviting and joining, and any request of another host (`host.call`). */
 export function groupAdminHandlers(group: Group, port: () => number): Handlers {
   return {
+    'host.call': (params) => {
+      const method = String(params.method ?? '')
+      if (!method) throw new RpcError('invalid_params', 'host.call needs a method')
+      return group.forward(String(params.host ?? ''), method, params.params && typeof params.params === 'object' ? params.params : {})
+    },
     'host.invite': (params) => group.invite(String(params.name ?? ''), String(params.address ?? ''), port()),
     'host.join': (params) => group.join(String(params.link ?? ''), String(params.name ?? '')),
     'host.rename': (params) => group.rename(String(params.name ?? '')),
@@ -116,7 +121,8 @@ export function groupHandlers(group: Group): { handlers: Handlers; streaming: Re
       'host.publish': (params, context: CallContext) => group.publish(params, context),
       'host.reply': (params, context: CallContext) => group.reply(params, context),
       'host.forward': (params, context: CallContext) => group.relay(params, context),
-      'host.notify': (params, context: CallContext) => group.notify(params, context)
+      'host.notify': (params, context: CallContext) => group.notify(params, context),
+      'host.stream': (params, context: CallContext) => group.streamEvent(params, context)
     },
     streaming: {
       'host.link': (params, context, emit) => group.link(params, context, emit)

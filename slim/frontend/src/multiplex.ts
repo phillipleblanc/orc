@@ -5,6 +5,7 @@ import type { Subscriber, TerminalSession } from './terminal-session.ts'
 import type { Size, TerminalSizes } from './terminal-sizes.ts'
 import type { StreamingHandler } from './websocket-server.ts'
 import { encodeFrame, jsonPayload, Opcode, textPayloads, type TerminalFrame } from './terminal-frames.ts'
+import type { RelayStream, TerminalRelay } from './terminal-relay.ts'
 
 const MAX_SCROLLBACK_ROWS = 5000
 /** How viewers name a desktop that connected over the local socket, which has no device grant. */
@@ -26,10 +27,14 @@ type Stream = {
  * whether it owns the session and which device does. One that asks for program status receives ProgramStatus
 frames with the records a terminal attached to the session shows (`viewedRecords`), whole, when it subscribes and
 whenever they change.
+ *
+ * With `relay`, a subscription to another host's session (`NAME@HOST`, or a handle or name only that host has) is
+ * passed to that host, and its frames and events come back under the subscription's own stream id.
  */
-export function terminalMultiplex(store: SessionStore, sizes: TerminalSizes, agents: AgentDirectory): StreamingHandler {
+export function terminalMultiplex(store: SessionStore, sizes: TerminalSizes, agents: AgentDirectory, relay?: TerminalRelay): StreamingHandler {
   return (_params, context, emit) => new Promise<void>((resolve) => {
     const streams = new Map<number, Stream>()
+    const relayed = new Map<number, { remote: RelayStream; stopFrames: () => void }>()
     const send = (opcode: number, streamId: number, seq: number, payload?: Uint8Array) => context.sendBinary(encodeFrame(opcode, streamId, seq, payload))
     const device = context.device.name
     const resized = (streamId: number, stream: Pick<Stream, 'session' | 'viewer' | 'followsOwnership'>, cols: number, rows: number) => {
@@ -73,8 +78,12 @@ export function terminalMultiplex(store: SessionStore, sizes: TerminalSizes, age
         capabilities?: { viewportOwnership?: unknown; programStatus?: unknown } }
       try { request = JSON.parse(frame.payload.toString('utf8')) } catch { return }
       const streamId = Number(request.streamId)
-      if (!Number.isInteger(streamId) || streamId <= 0 || streams.has(streamId)) return
-      const session = typeof request.terminal === 'string' ? store.get(request.terminal) : undefined
+      if (!Number.isInteger(streamId) || streamId <= 0 || streams.has(streamId) || relayed.has(streamId)) return
+      const target = typeof request.terminal === 'string' ? request.terminal : ''
+      let session = target ? store.get(target) : undefined
+      const route = !session && relay ? relay.route(target) : null
+      if (route?.host) return relayTo(streamId, route.host, { ...request, terminal: route.terminal })
+      if (route) session = store.get(route.terminal)
       if (!session || !session.connected) {
         send(Opcode.Error, streamId, 0, jsonPayload({ code: 'terminal_not_found', message: `no running terminal ${request.terminal}` }))
         return
@@ -135,11 +144,49 @@ export function terminalMultiplex(store: SessionStore, sizes: TerminalSizes, age
       if (streams.get(streamId) === stream) sendStatus(streamId, stream)
     }
 
+    const relayTo = (streamId: number, host: string, request: Record<string, unknown>) => {
+      const finish = () => {
+        const entry = relayed.get(streamId)
+        if (!entry) return
+        relayed.delete(streamId)
+        entry.stopFrames()
+      }
+      let remote: RelayStream
+      try {
+        remote = relay!.open(host, request, {
+          frame: (opcode, seq, payload) => {
+            send(opcode, streamId, seq, payload)
+            if (opcode === Opcode.Error) finish()
+          },
+          event: (event) => emit({ ...event, streamId }),
+          closed: (error) => {
+            if (error) send(Opcode.Error, streamId, 0, jsonPayload(error))
+            emit({ type: 'end', streamId, terminal: request.terminal })
+            finish()
+          }
+        })
+      } catch (error) {
+        send(Opcode.Error, streamId, 0, jsonPayload({ code: (error as { code?: string }).code ?? 'offline', message: (error as Error).message }))
+        return
+      }
+      const stopFrames = context.onFrames(streamId, (frame) => {
+        if (frame.opcode !== Opcode.Unsubscribe) return remote.frame(frame.opcode, frame.seq, frame.payload)
+        remote.close()
+        finish()
+      })
+      relayed.set(streamId, { remote, stopFrames })
+    }
+
     const stopControl = context.onFrames(0, (frame) => {
       if (frame.opcode === Opcode.Subscribe) void subscribe(frame)
     })
     context.onClose(() => {
       stopControl()
+      for (const [streamId, entry] of [...relayed]) {
+        relayed.delete(streamId)
+        entry.stopFrames()
+        entry.remote.close()
+      }
       sizes.off('owner', ownerChanged)
       agents.off('change', statusChanged)
       for (const streamId of [...streams.keys()]) stop(streamId)

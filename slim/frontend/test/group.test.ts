@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { createServer, type AddressInfo } from 'node:net'
 import { test } from 'node:test'
 import { pairingLink } from '../src/devices.ts'
+import { Opcode, type TerminalFrame } from '../src/terminal-frames.ts'
 import { destroyProfile, Frontend, makeProfile, sleep, until } from './harness.ts'
 import { connectWithGrant, parsePairingLink, RuntimeClient } from './runtime-client.ts'
 
@@ -196,4 +197,79 @@ test('a host that joins again while it still tries the link before answers for t
   await sleep(1500)
   const joined = await laptop.rpc('host.join', { link, name: 'laptop' })
   assert.deepEqual([joined.connected, joined.error, joined.primary], [true, null, (await primary.rpc('host.list')).name])
+})
+
+/** A desktop's `terminal.multiplex` on a runtime: subscribe, type, and read what each stream shows. */
+async function multiplexOn(rpc: Rpc) {
+  const client = await connectWithGrant(rpc, 'runtime')
+  const frames: TerminalFrame[] = []
+  client.onFrame = (frame) => frames.push(frame)
+  const events = client.stream('terminal.multiplex', {})
+  await events.next((event) => event.type === 'ready')
+  const text = (streamId: number) => frames.filter((frame) => frame.streamId === streamId && [Opcode.Output, Opcode.SnapshotChunk].includes(frame.opcode as 1 | 3))
+    .map((frame) => frame.payload.toString('utf8')).join('')
+  const error = (streamId: number) => frames.filter((frame) => frame.streamId === streamId && frame.opcode === Opcode.Error).map((frame) => JSON.parse(frame.payload.toString('utf8')))[0]
+  return {
+    client, events, text, error,
+    subscribe: (streamId: number, terminal: string) => client.sendFrame(Opcode.Subscribe, 0, Buffer.from(JSON.stringify({
+      streamId, terminal, client: { id: `viewer-${streamId}`, type: 'desktop' }, viewport: { cols: 80, rows: 24 }
+    }))),
+    type: (streamId: number, input: string) => client.sendFrame(Opcode.Input, streamId, Buffer.from(input))
+  }
+}
+
+test('a desktop attaches to any host\'s terminal through its own runtime, which relays through the primary', async (t) => {
+  const profiles = await Promise.all([makeProfile(), makeProfile(), makeProfile()])
+  t.after(() => Promise.all(profiles.map(destroyProfile)))
+  const [primary, laptop, desk] = await Promise.all(profiles.map((profile) => Frontend.start(profile)))
+  t.after(() => Promise.all([primary, laptop, desk].map((frontend) => frontend.kill('SIGKILL'))))
+  const P: Rpc = primary.rpc.bind(primary), L: Rpc = laptop.rpc.bind(laptop), D: Rpc = desk.rpc.bind(desk)
+  await P('host.rename', { name: 'home' })
+  for (const [rpc, name] of [[L, 'laptop'], [D, 'desk']] as const) {
+    const { link } = await P('host.invite', { name, address: '127.0.0.1' })
+    assert.equal((await rpc('host.join', { link, name })).connected, true)
+  }
+  const here = (await P('terminal.create', { name: 'here', argv: ['/bin/sh', '-c', 'exec cat'], cols: 80, rows: 24 })).terminal.handle
+  await L('terminal.create', { name: 'near', argv: ['/bin/sh', '-c', 'exec cat'], cols: 80, rows: 24 })
+  await D('terminal.create', { name: 'far', argv: ['/bin/sh', '-c', 'exec cat'], cols: 80, rows: 24 })
+  await until(async () => {
+    const rows = await listed(L)
+    return rows.here?.online && rows.far?.online ? rows : null
+  }, 15_000, 'the laptop listing the other hosts\' sessions')
+  await until(async () => (await listed(P)).near?.online, 15_000, 'the primary listing the laptop\'s session')
+
+  // From a member: another member's terminal by NAME@HOST, through the primary, and the primary's by its handle.
+  const onLaptop = await multiplexOn(L)
+  t.after(() => onLaptop.client.close())
+  onLaptop.subscribe(1, 'far@desk')
+  assert.equal((await onLaptop.events.next((event) => event.type === 'subscribed' && event.streamId === 1, 15_000)).streamId, 1)
+  onLaptop.type(1, 'over two hops\r')
+  await until(async () => onLaptop.text(1).includes('over two hops'), 10_000, 'the desk\'s terminal echoing through the primary', () => onLaptop.text(1))
+  onLaptop.subscribe(2, here)
+  await onLaptop.events.next((event) => event.type === 'subscribed' && event.streamId === 2, 15_000)
+  onLaptop.type(2, 'one hop\r')
+  await until(async () => onLaptop.text(2).includes('one hop'), 10_000, 'the primary\'s terminal echoing')
+  assert.equal(onLaptop.text(1).includes('one hop'), false, 'each stream shows only its own terminal')
+
+  // From the primary: a member's terminal, over the member's own connection.
+  const onPrimary = await multiplexOn(P)
+  t.after(() => onPrimary.client.close())
+  onPrimary.subscribe(1, 'near@laptop')
+  await onPrimary.events.next((event) => event.type === 'subscribed' && event.streamId === 1, 15_000)
+  onPrimary.type(1, 'from home\r')
+  await until(async () => onPrimary.text(1).includes('from home'), 10_000, 'the laptop\'s terminal echoing on the primary')
+
+  // A terminal nowhere is refused as before.
+  onLaptop.subscribe(3, 'nowhere@desk')
+  await until(async () => onLaptop.error(3), 10_000, 'the refusal')
+  assert.equal(onLaptop.error(3).code, 'terminal_not_found')
+
+  // When its host goes away, an attached stream ends with the reason, and a new one is refused.
+  await desk.kill('SIGKILL')
+  await until(async () => onLaptop.error(1), 15_000, 'the desk\'s stream ending')
+  assert.equal(onLaptop.error(1).code, 'offline')
+  await until(async () => (await listed(L)).far?.online === false ? true : null, 15_000, 'the laptop seeing the desk offline')
+  onLaptop.subscribe(4, 'far@desk')
+  await until(async () => onLaptop.error(4), 10_000, 'the refusal while the desk is away')
+  assert.equal(onLaptop.error(4).code, 'offline')
 })

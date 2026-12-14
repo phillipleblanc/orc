@@ -97,9 +97,10 @@ test('the orc CLI joins a group, lists every host\'s sessions by host, and says 
   await until(async () => (await laptop.orc(['list'])).includes(`remote-shell\t${home}\trunning`), 15_000, 'the laptop listing the new session on the primary')
   const attached = JSON.parse(await new Promise<string>((resolveRun, reject) => {
     const driver = spawn('/usr/bin/python3', ['-c', ATTACH, ORC, `remote-shell@${home}`], { env: laptop.env })
-    let out = ''
+    let out = '', errors = ''
     driver.stdout.on('data', (chunk) => { out += chunk })
-    driver.on('close', (code) => code === 0 ? resolveRun(out) : reject(new Error(`attach driver exited ${code}`)))
+    driver.stderr.on('data', (chunk) => { errors += chunk })
+    driver.on('close', (code) => code === 0 ? resolveRun(out) : reject(new Error(`attach driver exited ${code}: ${errors}`)))
   }))
   assert.equal(attached.attached, true, `orc attach reached the primary's session: ${attached.output}`)
   let lastScreen = ''

@@ -3,6 +3,7 @@ import nacl from 'tweetnacl'
 import WebSocket from 'ws'
 import { E2EEChannel } from './e2ee.ts'
 import { RpcError } from './rpc-server.ts'
+import { decodeFrame, type TerminalFrame } from './terminal-frames.ts'
 
 /** What a pairing link carries: where the runtime listens, the grant's token and the runtime's public key. */
 export type PairingOffer = { endpoint: string; deviceToken: string; publicKeyB64: string; scope?: string; pairedDeviceId?: string }
@@ -29,6 +30,7 @@ export class PeerClient {
   private readonly token: string
   private readonly pending = new Map<string, { resolve: (value: any) => void; reject: (error: Error) => void; timer: NodeJS.Timeout }>()
   private readonly streams = new Map<string, (event: any) => void>()
+  private readonly frameHandlers = new Map<number, (frame: TerminalFrame) => void>()
   private readonly closeHandlers: (() => void)[] = []
   private closedFlag = false
 
@@ -37,7 +39,11 @@ export class PeerClient {
     this.channel = channel
     this.token = token
     socket.on('message', (data: Buffer, isBinary: boolean) => {
-      if (isBinary) return
+      if (isBinary) {
+        const frame = decodeFrame(channel.open(data) ?? Buffer.alloc(0))
+        if (frame) this.frameHandlers.get(frame.streamId)?.(frame)
+        return
+      }
       const opened = channel.open(Buffer.from(data.toString('utf8'), 'base64'))
       if (!opened) return
       let message: any
@@ -138,6 +144,17 @@ export class PeerClient {
   onClose(handler: () => void): void {
     if (this.closedFlag) handler()
     else this.closeHandlers.push(handler)
+  }
+
+  /** Sends a binary terminal frame. */
+  sendBinary(frame: Uint8Array): void {
+    if (this.socket.readyState === WebSocket.OPEN) this.socket.send(this.channel.seal(frame), { binary: true })
+  }
+
+  /** Receives the binary terminal frames of `streamId` until the returned function is called. */
+  onFrames(streamId: number, handler: (frame: TerminalFrame) => void): () => void {
+    this.frameHandlers.set(streamId, handler)
+    return () => { if (this.frameHandlers.get(streamId) === handler) this.frameHandlers.delete(streamId) }
   }
 
   close(): void {
