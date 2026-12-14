@@ -33,7 +33,7 @@ test('runtimes in a group list each other\'s sessions, forward requests by host,
   assert.deepEqual((await P('terminal.list', { hosts: true })).terminals.map((row: any) => [row.title, row.host]), [['alpha', undefined]])
   assert.equal((await P('host.list')).role, 'alone')
 
-  const home = (await P('host.list')).name
+  let home = (await P('host.list')).name
   for (const [rpc, name] of [[L, 'laptop'], [D, 'desk']] as const) {
     const { link, primary: invitedBy } = await P('host.invite', { name, address: '127.0.0.1' })
     assert.equal(invitedBy, home)
@@ -41,6 +41,12 @@ test('runtimes in a group list each other\'s sessions, forward requests by host,
     assert.deepEqual([joined.role, joined.primary, joined.connected], ['member', home, true])
   }
   await assert.rejects(P('host.invite', { name: 'laptop', address: '127.0.0.1' }), { code: 'in_use' })
+  // The primary takes another name, which its members learn; a member keeps the name it was given.
+  const renamed = await P('host.rename', { name: 'home' })
+  assert.equal(renamed.name, 'home')
+  await until(async () => (await L('host.list')).primary === 'home' ? true : null, 10_000, 'the laptop learning the primary\'s new name')
+  await assert.rejects(L('host.rename', { name: 'other' }), { code: 'forbidden' })
+  home = 'home'
   await assert.rejects(L('host.invite', { name: 'other', address: '127.0.0.1' }), { code: 'forbidden' })
 
   await L('terminal.create', { name: 'beta', command: 'cat' })

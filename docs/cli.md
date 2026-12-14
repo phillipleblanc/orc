@@ -72,6 +72,7 @@ Runtimes on several machines can form a group, so agents keep working on one mac
 orc host invite laptop --address 192.168.1.20   # On the primary: a link for a host named laptop
 pbpaste | orc host join --name laptop           # On that host: join with the copied link
 orc host                                        # This host's group, and which hosts are reachable
+orc host name zephyrus                          # Name this host in its group (the primary, or before joining)
 orc list                                        # Every host's sessions, with a HOST column
 orc agent send fix-ci@primary-name < msg.md     # NAME@HOST names a session on another host
 orc close fix-ci@primary-name

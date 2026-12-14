@@ -34,6 +34,8 @@ test('orc for agents on a Linux host talks to its runtime as the session it runs
   const link = (await orc(['host', 'invite', 'laptop', '--address', '127.0.0.1'])).trim()
   assert.match(link, /^orca:\/\/pair\?code=/)
   assert.match(await orc(['host', 'list']), /: the primary of a group\n  laptop\tmember\toffline\t0 sessions/)
+  assert.equal((await orc(['host', 'name', 'zephyrus'])).trim(), 'This host is zephyrus in its group.')
+  assert.match(await orc(['host', 'list']), /^zephyrus: the primary of a group/)
 
   // Without a runtime it says so.
   await assert.rejects(promisify(execFile)('python3', [ORC, 'list'], { env: { ...isolatedEnvironment(), ORC_RUNTIME_DIR: join(profile, 'missing') } }),

@@ -344,7 +344,11 @@ def host(args):
             print(result['link'])
             sys.stderr.write(f"On {positional[0]}, run: orc host join LINK --name {positional[0]}. The link gives full control of this host's sessions; keep it private.\n")
         return 0
-    raise OrcError('Usage: orc host [list] | invite NAME --address ADDRESS')
+    if action == 'name' and len(args) == 2:
+        result = call('host.rename', {'name': args[1]})
+        emit(result) if as_json else print(f"This host is {result.get('name')} in its group.")
+        return 0
+    raise OrcError('Usage: orc host [list] | invite NAME --address ADDRESS | name NAME')
 
 
 def main(args):

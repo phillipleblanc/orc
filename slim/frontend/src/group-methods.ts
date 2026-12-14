@@ -79,6 +79,7 @@ export function groupAdminHandlers(group: Group, port: () => number): Handlers {
   return {
     'host.invite': (params) => group.invite(String(params.name ?? ''), String(params.address ?? ''), port()),
     'host.join': (params) => group.join(String(params.link ?? ''), String(params.name ?? '')),
+    'host.rename': (params) => group.rename(String(params.name ?? '')),
     'host.list': () => group.list()
   }
 }

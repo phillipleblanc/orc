@@ -97,8 +97,12 @@ import COrcSupport
                 let link = options.first ?? String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
                 let result = try await LocalRPC.call("host.join", ["link": link, "name": name], timeout: 30)
                 if json { try emit(result) } else { print(hostListText(result)) }
+            case "name":
+                guard options.count == 1 else { throw OrcError("Usage: orc host name NAME [--json]") }
+                let result = try await LocalRPC.call("host.rename", ["name": options[0]])
+                if json { try emit(result) } else { print(hostListText(result)) }
             default:
-                throw OrcError("Usage: orc host [list|invite|join]")
+                throw OrcError("Usage: orc host [list|invite|join|name]")
             }
         case "projects", "workspaces":
             if options.first == "add" {
@@ -631,6 +635,7 @@ import COrcSupport
     orc host [list] [--json]                  This runtime's group: its hosts and whether each is reachable
     orc host invite NAME --address ADDRESS    On the primary, a link for a new host that reaches it at ADDRESS
     orc host join [LINK] --name NAME          Join the group whose primary issued LINK, as NAME
+    orc host name NAME                        Name this host in its group (a primary, or a host not in one)
     orc projects [--json]                    List projects
     orc projects add PATH [--default]        Register a project folder
     orc projects remove SELECTOR [--json]    Forget a project with no sessions; its folder is unchanged

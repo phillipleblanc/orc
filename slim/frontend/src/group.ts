@@ -181,6 +181,19 @@ export class Group extends EventEmitter {
     }
   }
 
+  /** Names this runtime in its group. A member keeps the name its primary gave it. */
+  async rename(name: string): Promise<Record<string, unknown>> {
+    if (this.config.primary) throw new RpcError('forbidden', `${this.name} keeps the name its primary gave it; the primary can invite it again under another`)
+    if (!HOST_NAME.test(name)) throw new RpcError('invalid_argument', 'name a host with letters, digits, dots, dashes or underscores')
+    if (this.invited().includes(name)) throw new RpcError('in_use', `the group already has a host named ${name}`)
+    this.config = { ...this.config, name }
+    await writeJsonFile(this.configPath, this.config)
+    for (const [member, link] of this.members) link.emit({ type: 'hello', name, member, protocol: GROUP_PROTOCOL })
+    this.broadcast()
+    this.changed()
+    return this.list()
+  }
+
   /** Joins the group whose primary issued `link`, as the host it named `name`. */
   async join(link: string, name: string): Promise<Record<string, unknown>> {
     parsePairingLink(link)

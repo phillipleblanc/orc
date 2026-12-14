@@ -423,7 +423,8 @@ member only over that connection.
 - **Joining:** `host.invite` (`name`, `address`), on the primary's local socket, issues a member's grant and
   returns an `orca://pair` link to `ws://ADDRESS:PORT`. `host.join` (`link`, `name`), on the member's local
   socket, keeps the link in `group.json` and connects. A primary does not join another group, and a member
-  does not invite. `host.list` returns this runtime's `name`, `role` (`primary`, `member` or `alone`), its
+  does not invite. A runtime's name in the group is its host name until `host.rename` (`name`) changes it;
+  a member keeps the name its primary gave it. `host.list` returns this runtime's `name`, `role` (`primary`, `member` or `alone`), its
   primary, whether a member is `connected` and why not (`error`), each other host with `online`,
   `lastSeenAt` and its session count (including hosts invited that have not joined), the messages waiting
   (`queued`) and the last 20 that could not be delivered (`failures`).
