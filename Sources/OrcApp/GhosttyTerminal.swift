@@ -242,9 +242,9 @@ import OrcKit
 
     /// Whether the runtime still runs the process `session` was attached to.
     static func runs(_ session: Session) async -> Bool {
-        guard let listing = try? await SessionService().list() else { return false }
+        guard let listing = try? await SessionService().list(hosts: session.host != nil) else { return false }
         return listing.terminals.contains {
-            $0.handle == session.handle && $0.connected && (session.incarnationId == nil || $0.incarnationId == session.incarnationId)
+            $0.handle == session.handle && $0.isReachable && (session.incarnationId == nil || $0.incarnationId == session.incarnationId)
         }
     }
 
@@ -443,7 +443,7 @@ struct TerminalHost: NSViewRepresentable {
         // The native app owns navigation; its terminal stays bound to this session.
         // An embedded Ghostty PTY is not its parent process's Herdr pane.
         let command = shellDirectory != nil ? nil : commandOverride ?? ("/usr/bin/env -u HERDR_ENV -u HERDR_PANE_ID -u HERDR_BIN_PATH -u HERDR_SOCKET_PATH -u HERDR_AGENT "
-            + shellQuote(cli) + " attach " + shellQuote(session.handle) + " --no-session-switch --client-id " + shellQuote(viewerID) + " --viewport-ownership"
+            + shellQuote(cli) + " attach " + shellQuote(session.address) + " --no-session-switch --client-id " + shellQuote(viewerID) + " --viewport-ownership"
             + (RuntimeHost.current.remote.map { " --host " + shellQuote($0.id) } ?? ""))
         (shellDirectory ?? FileManager.default.homeDirectoryForCurrentUser.path).withCString { directory in
             config.working_directory = directory

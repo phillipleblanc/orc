@@ -49,7 +49,7 @@ final class SessionWindowTests: XCTestCase {
         XCTAssertEqual(view.placeholder, .noSelection)
         model.selected = "alpha"
         try await settle("offline")
-        XCTAssertEqual(view.placeholder, .offline("alpha"))
+        XCTAssertEqual(view.placeholder, .offline(try XCTUnwrap(model.sessions.first { $0.name == "alpha" })))
         XCTAssertEqual(window.frame, frame)
 
         // Closing the selected session leaves the window as it was.

@@ -103,4 +103,26 @@ final class SessionOverviewTests: XCTestCase {
         XCTAssertEqual(item.handedOver.map(\.check), ["Flaky"])
         XCTAssertEqual(item.lane, .needsYou)
     }
+
+    func testSessionsOfTheSameNameOnTwoHostsAreTheirOwnFamilies() throws {
+        func on(_ host: String?, _ name: String) -> Session {
+            var session = Session(handle: "\(name)@\(host ?? "here")", title: name, worktreeId: "project", worktreePath: "/code/project",
+                                  connected: true, writable: true, agentIdentity: "codex", incarnationId: nil)
+            session.host = host
+            return session
+        }
+        let sessions = [on(nil, "coord"), on(nil, "worker"), on("box", "coord"), on("box", "worker")]
+        // A listing of every host's agents: this host's rows name it, and each agent names its spawner on its own host.
+        let agents = try AgentSummary.list(from: ["host": "mac", "agents": [
+            ["name": "coord", "agent": "codex", "state": "idle", "host": "mac"],
+            ["name": "worker", "agent": "pi", "state": "working", "parent": "coord", "host": "mac"],
+            ["name": "coord", "agent": "codex", "state": "permission", "host": "box"],
+            ["name": "worker", "agent": "pi", "state": "idle", "parent": "coord", "host": "box"]]])
+        XCTAssertEqual(Set(agents.keys), ["coord", "worker", "coord@box", "worker@box"])
+        let activities = Dictionary(uniqueKeysWithValues: sessions.map { ($0.handle, $0.host == nil ? AgentActivity.active : .needsAttention) })
+        let lanes = SessionOverview.arrange(sessions: sessions, activities: activities, agents: agents, briefs: [:],
+                                            hierarchy: SessionHierarchy(sessions: sessions))
+        XCTAssertEqual(lanes.map { lane in lane.families.map { $0.items.map(\.session.key) } }, [[["coord@box", "worker@box"]], [["coord", "worker"]]])
+        XCTAssertEqual(lanes.first?.families.first?.head.agent?.state, "permission")
+    }
 }

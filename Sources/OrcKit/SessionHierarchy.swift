@@ -1,7 +1,7 @@
 import Foundation
 
 /// A one-level view of sessions. The session name is the only grouping
-/// signal; no separate parent metadata needs to be kept in sync with renames.
+/// signal; no separate parent metadata needs to be kept in sync with renames. A parent and its children are on one host.
 public struct SessionHierarchy {
     public struct Group: Identifiable {
         public let session: Session
@@ -14,7 +14,7 @@ public struct SessionHierarchy {
     private let uniqueNames: Set<String>
 
     public init(sessions: [Session]) {
-        let byName = Dictionary(grouping: sessions, by: \.name)
+        let byName = Dictionary(grouping: sessions, by: { Self.key($0.name, $0.host) })
         uniqueNames = Set(byName.compactMap { $0.value.count == 1 ? $0.key : nil })
         let ordered = sessions.enumerated().sorted {
             if $0.element.name.count != $1.element.name.count {
@@ -27,7 +27,7 @@ public struct SessionHierarchy {
             var prefix = session.name
             while let hyphen = prefix.range(of: "-", options: .backwards) {
                 prefix = String(prefix[..<hyphen.lowerBound])
-                guard let candidates = byName[prefix], candidates.count == 1,
+                guard let candidates = byName[Self.key(prefix, session.host)], candidates.count == 1,
                       let candidate = candidates.first,
                       session.name.count > candidate.name.count + 1,
                       parents[candidate.handle] == nil else { continue }
@@ -47,8 +47,10 @@ public struct SessionHierarchy {
 
     public func parent(of session: Session) -> Session? { parentByHandle[session.handle] }
     public func canCreateChild(of session: Session) -> Bool {
-        parent(of: session) == nil && uniqueNames.contains(session.name)
+        parent(of: session) == nil && uniqueNames.contains(Self.key(session.name, session.host))
     }
+
+    private static func key(_ name: String, _ host: String?) -> String { host.map { "\(name)@\($0)" } ?? name }
 
     public func displayName(for session: Session) -> String {
         guard let parent = parent(of: session) else { return session.name }

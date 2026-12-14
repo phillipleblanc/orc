@@ -158,7 +158,8 @@ struct SessionOrderStore {
 }
 
 /// A session in the sidebar on one line: its program's tile and its name, with its activity at the end when there is
-/// something to notice. A child is indented under its parent; a parent with children can collapse them.
+/// something to notice, and the host it runs on when that is another. A child is indented under its parent; a parent
+/// with children can collapse them. Sessions on a host that is unreachable are dimmed.
 struct SessionSidebarRow: View {
     let session: Session
     let name: String
@@ -177,6 +178,7 @@ struct SessionSidebarRow: View {
         HStack(spacing: 8) {
             ProgramTile(session: session)
             Text(name).font(.system(size: 13)).lineLimit(1).truncationMode(.middle)
+            if let host = session.host { HostTag(host: host) }
             Spacer(minLength: 0)
             if waiting { WaitingLabel() }
             if AgentActivityIndicator.shows(activity, for: session, muted: muted) {
@@ -193,11 +195,30 @@ struct SessionSidebarRow: View {
         }
         .padding(.leading, isChild ? 18 : 0)
         .padding(.vertical, 3)
+        .opacity(session.hostOnline == false ? 0.5 : 1)
     }
 
-    /// The session's program and what its status says, for its tooltip.
+    /// The session's program and what its status says, for its tooltip, and where it runs.
     var detail: String {
-        ([session.agentIdentity ?? session.programStatus?.app ?? "terminal"] + [headline ?? session.programStatus?.text].compactMap { $0 }).joined(separator: " · ")
+        ([session.agentIdentity ?? session.programStatus?.app ?? "terminal"] + [headline ?? session.programStatus?.text, hostDetail].compactMap { $0 }).joined(separator: " · ")
+    }
+
+    private var hostDetail: String? {
+        guard let host = session.host else { return nil }
+        guard session.hostOnline == false else { return "on \(host)" }
+        return "on \(host), offline" + (session.hostLastSeen.map { ", last seen " + $0.formatted(.relative(presentation: .named)) } ?? "")
+    }
+}
+
+/// The host another host's session runs on, beside its name.
+struct HostTag: View {
+    let host: String
+    var body: some View {
+        Text(host).font(.system(size: 10.5, weight: .medium)).foregroundStyle(.secondary).lineLimit(1)
+            .padding(.horizontal, 5).padding(.vertical, 1)
+            .background(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(Color.primary.opacity(0.18)))
+            .fixedSize()
+            .accessibilityLabel("on \(host)")
     }
 }
 

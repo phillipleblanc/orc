@@ -46,10 +46,11 @@ public struct AgentSummary: Decodable, Equatable {
         pullRequests = try container.decodeIfPresent([AgentPullRequest].self, forKey: .pullRequests) ?? []
     }
 
-    /// The agents in an `agent.list` result, by name.
+    /// The agents in an `agent.list` result, by session key.
     public static func list(from result: [String: Any]) throws -> [String: AgentSummary] {
         let data = try JSONSerialization.data(withJSONObject: result["agents"] ?? [])
-        return Dictionary(try JSONDecoder().decode([AgentSummary].self, from: data).map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+        return Dictionary(zip(Session.keys(of: result, rows: "agents"), try JSONDecoder().decode([AgentSummary].self, from: data)),
+                          uniquingKeysWith: { first, _ in first })
     }
 
     /// The soonest timer wake, else any other wake.
@@ -127,24 +128,26 @@ public enum SessionOverview {
     public static func arrange(sessions: [Session], activities: [String: AgentActivity], agents: [String: AgentSummary],
                                briefs: [String: AgentBrief], hierarchy: SessionHierarchy,
                                acknowledged: [String: Date] = [:]) -> [(lane: OverviewLane, families: [OverviewFamily])] {
-        let byName = Dictionary(sessions.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+        let byKey = Dictionary(sessions.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
         func parent(of session: Session) -> Session? {
-            if let spawner = agents[session.name]?.parent, let found = byName[spawner], found.name != session.name { return found }
+            // An agent names its spawner as its own host does.
+            if let spawner = agents[session.key]?.parent,
+               let found = byKey[spawner.contains("@") ? spawner : Session.key(name: spawner, host: session.host)], found.key != session.key { return found }
             return hierarchy.parent(of: session)
         }
         func root(of session: Session) -> Session {
-            var current = session, seen: Set<String> = [session.name]
-            while let up = parent(of: current), seen.insert(up.name).inserted { current = up }
+            var current = session, seen: Set<String> = [session.key]
+            while let up = parent(of: current), seen.insert(up.key).inserted { current = up }
             return current
         }
         let items = Dictionary(sessions.map { session in
-            (session.name, OverviewItem(session: session, activity: activities[session.handle] ?? .unknown, agent: agents[session.name],
-                                        brief: briefs[session.name], acknowledged: acknowledged[session.name]))
+            (session.key, OverviewItem(session: session, activity: activities[session.handle] ?? .unknown, agent: agents[session.key],
+                                       brief: briefs[session.key], acknowledged: acknowledged[session.key]))
         }, uniquingKeysWith: { first, _ in first })
         var membersByRoot: [String: [OverviewItem]] = [:], roots: [String] = []
         for session in sessions {
-            let top = root(of: session).name
-            if top == session.name { roots.append(top) } else { membersByRoot[top, default: []].append(items[session.name]!) }
+            let top = root(of: session).key
+            if top == session.key { roots.append(top) } else { membersByRoot[top, default: []].append(items[session.key]!) }
         }
         let since = { (item: OverviewItem) in item.agent?.since ?? .distantPast }
         let families = roots.map { name in

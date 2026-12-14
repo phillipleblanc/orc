@@ -24,7 +24,7 @@ import OrcKit
     }
 
     private func load() async {
-        guard let result = try? await RuntimeRPC.call("agent.list"), let agents = try? AgentSummary.list(from: result) else { return }
+        guard let result = try? await RuntimeRPC.call("agent.list", ["hosts": true]), let agents = try? AgentSummary.list(from: result) else { return }
         if agents != self.agents { self.agents = agents }
     }
 }
@@ -46,7 +46,7 @@ struct SessionOverviewView: View {
     @Environment(\.openWindow) private var openWindow
     @ObservedObject private var ghostty = GhosttyEngine.shared
     @State private var search = ""
-    /// The selected session's name.
+    /// The selected session's key.
     @State private var selected: String?
     /// The session a reply is being written to.
     @State private var replying: String?
@@ -62,8 +62,8 @@ struct SessionOverviewView: View {
         let query = search.trimmingCharacters(in: .whitespaces).lowercased()
         let sessions = model.sessions.filter { session in
             guard !query.isEmpty else { return true }
-            let brief = briefs.briefs[session.name]?.brief
-            return [session.name, session.worktreePath, session.agentIdentity ?? session.programStatus?.app ?? "terminal", brief?.headline ?? "", brief?.goal ?? "", brief?.now ?? "",
+            let brief = briefs.briefs[session.key]?.brief
+            return [session.key, session.worktreePath, session.agentIdentity ?? session.programStatus?.app ?? "terminal", brief?.headline ?? "", brief?.goal ?? "", brief?.now ?? "",
                     session.programStatus?.text ?? ""]
                 .contains { $0.lowercased().contains(query) }
         }
@@ -75,7 +75,7 @@ struct SessionOverviewView: View {
     var body: some View {
         let lanes = self.lanes
         let items = lanes.flatMap { $0.families.flatMap(\.items) }
-        let order = items.map(\.session.name)
+        let order = items.map(\.session.key)
         VStack(spacing: 0) {
             if lanes.isEmpty {
                 ContentUnavailableView(model.sessions.isEmpty ? "No Sessions" : "No Matching Sessions", systemImage: "rectangle.stack",
@@ -100,7 +100,7 @@ struct SessionOverviewView: View {
                         }
                     }
                     .onChange(of: selected) { _, name in
-                        guard let name, let family = lanes.flatMap(\.families).first(where: { $0.items.contains { $0.session.name == name } }) else { return }
+                        guard let name, let family = lanes.flatMap(\.families).first(where: { $0.items.contains { $0.session.key == name } }) else { return }
                         withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(family.id) }
                     }
                 }
@@ -125,7 +125,7 @@ struct SessionOverviewView: View {
         // Keys work on the board again once a reply is sent or cancelled.
         .onChange(of: replying) { _, name in if name == nil { boardFocused = true } }
         .onChange(of: model.sessions) { _, sessions in
-            if let selected, !sessions.contains(where: { $0.name == selected }) { self.selected = nil }
+            if let selected, !sessions.contains(where: { $0.key == selected }) { self.selected = nil }
         }
     }
 
@@ -178,28 +178,28 @@ struct SessionOverviewView: View {
         case .previous:
             selected = order.isEmpty ? nil : order[max((index ?? order.count) - 1, 0)]
         case .open:
-            guard let selected, let session = model.sessions.first(where: { $0.name == selected }) else { return .ignored }
+            guard let selected, let session = model.sessions.first(where: { $0.key == selected }) else { return .ignored }
             open(session)
         case .reply:
-            guard let selected, model.sessions.first(where: { $0.name == selected })?.agentIdentity != nil else { return .ignored }
+            guard let selected, model.sessions.first(where: { $0.key == selected })?.agentIdentity != nil else { return .ignored }
             replying = selected
         case .refreshStatus:
-            guard let selected, model.sessions.first(where: { $0.name == selected })?.agentIdentity != nil else { return .ignored }
+            guard let selected, model.sessions.first(where: { $0.key == selected })?.agentIdentity != nil else { return .ignored }
             refreshErrors[selected] = nil
             Task {
                 do { try await briefs.refresh(selected) } catch { refreshErrors[selected] = error.localizedDescription }
             }
         case .markRead:
-            guard let selected, let session = model.sessions.first(where: { $0.name == selected }) else { return .ignored }
+            guard let selected, let session = model.sessions.first(where: { $0.key == selected }) else { return .ignored }
             // A question it shows is not raised again by later briefs.
-            if let question = items.first(where: { $0.session.name == selected })?.needsYou {
+            if let question = items.first(where: { $0.session.key == selected })?.needsYou {
                 Task {
                     do { try await briefs.dismiss(selected, question: question) } catch { refreshErrors[selected] = error.localizedDescription }
                 }
             }
             model.markRead(session)
             acknowledged[selected] = Date()
-            OverviewAcknowledgements.save(acknowledged, keeping: Set(model.sessions.map(\.name)))
+            OverviewAcknowledgements.save(acknowledged, keeping: Set(model.sessions.map(\.key)))
             // On to the next session, as in a mail inbox; the marked one may leave its lane.
             if let index, order.count > 1 { self.selected = index + 1 < order.count ? order[index + 1] : order[index - 1] }
         case .shortcuts:
@@ -251,8 +251,8 @@ private struct FamilyCard: View {
     let refreshErrors: [String: String]
     let open: (Session) -> Void
 
-    private var isSelected: Bool { family.items.contains { $0.session.name == selected } }
-    private func project(of session: Session) -> String { URL(fileURLWithPath: session.worktreePath).lastPathComponent }
+    private var isSelected: Bool { family.items.contains { $0.session.key == selected } }
+    private func project(of session: Session) -> String { model.projects.project(of: session)?.name ?? URL(fileURLWithPath: session.worktreePath).lastPathComponent }
 
     var body: some View {
         // Times in state tick by the minute.
@@ -276,13 +276,13 @@ private struct FamilyCard: View {
         let own = project(of: item.session)
         return VStack(alignment: .leading, spacing: 6) {
             OverviewRow(item: item, model: model, now: now, head: head, project: head ? headProject : nil,
-                        otherProject: !head && own != headProject ? own : nil, selected: selected == item.session.name,
-                        refreshError: refreshErrors[item.session.name], open: { open(item.session) }, reply: { replying = item.session.name })
+                        otherProject: !head && own != headProject ? own : nil, selected: selected == item.session.key,
+                        refreshError: refreshErrors[item.session.key], open: { open(item.session) }, reply: { replying = item.session.key })
                 .contentShape(Rectangle())
                 .onTapGesture(count: 2) { open(item.session) }
-                .onTapGesture { selected = selected == item.session.name ? nil : item.session.name }
-            if replying == item.session.name {
-                ReplyField(name: item.session.name) { replying = nil }
+                .onTapGesture { selected = selected == item.session.key ? nil : item.session.key }
+            if replying == item.session.key {
+                ReplyField(name: item.session.key) { replying = nil }
             }
         }
     }
@@ -312,7 +312,10 @@ private struct OverviewRow: View {
                 SessionStatusIcon(session: item.session, activity: item.activity, muted: model.isMuted(item.session))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(model.hierarchy.displayName(for: item.session)).font(head ? .headline : .callout.weight(.semibold)).lineLimit(1)
+                    HStack(spacing: 6) {
+                        Text(model.hierarchy.displayName(for: item.session)).font(head ? .headline : .callout.weight(.semibold)).lineLimit(1)
+                        if let host = item.session.host { HostTag(host: host) }
+                    }
                     Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 4)
@@ -335,7 +338,7 @@ private struct OverviewRow: View {
                     .font(.caption).foregroundStyle(.orange).lineLimit(selected ? nil : 2).padding(.leading, 20)
             }
             ForEach(item.handedOver, id: \.check) { handedOver in
-                HandedOverCheck(name: item.session.name, pullRequest: handedOver.pullRequest, check: handedOver.check).padding(.leading, 20)
+                HandedOverCheck(name: item.session.key, pullRequest: handedOver.pullRequest, check: handedOver.check).padding(.leading, 20)
             }
             ForEach(item.agent?.pullRequests ?? []) { pullRequest in
                 PullRequestLine(pullRequest: pullRequest).padding(.leading, 20)

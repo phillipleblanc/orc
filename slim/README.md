@@ -441,7 +441,8 @@ member only over that connection.
   `GROUP_PROTOCOL` with `incompatible`, and a member reconnects with backoff from 1 to 30 s.
 - **State:** each runtime keeps the others' last rows in `group-state.json`, so its clients list them while
   they are unreachable. `terminal.list`, `agent.list`, `brief.list` and `repo.list` called with `hosts: true`
-  add every other host's rows, and tag each row with `host`, `hostOnline` and `hostLastSeenAt`. Without it,
+  add every other host's rows, tag each row with `host`, `hostOnline` and `hostLastSeenAt`, and name this
+  runtime's own host in `host`. Without it,
   they return only the runtime's own rows, untagged, as clients that know nothing of groups expect.
 - **Addressing:** `terminal.close`, `terminal.send`, `terminal.rename`, `terminal.restart`,
   `terminal.markWaiting`, `terminal.agentStatus`, `slim.screen`, `agent.send`, `agent.status`, `agent.wait`,

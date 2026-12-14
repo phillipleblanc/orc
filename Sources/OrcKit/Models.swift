@@ -31,6 +31,23 @@ public struct Session: Codable, Identifiable, Hashable {
     public var hostLastSeenAt: Double? = nil
     public var isMarkedWaiting: Bool { markedWaiting == true }
     public var name: String { title.flatMap { $0.isEmpty ? nil : $0 } ?? handle }
+    /// What reaches it through this runtime: its handle, or `NAME@HOST` for another host's session.
+    public var address: String { host.map { "\(name)@\($0)" } ?? handle }
+    /// Its name, or `NAME@HOST` for another host's session: unique among every host's sessions, and accepted
+    /// wherever the runtime takes a session's name.
+    public var key: String { Self.key(name: name, host: host) }
+    public static func key(name: String, host: String?) -> String { host.map { "\(name)@\($0)" } ?? name }
+    /// The keys of the rows of a listing of every host's (`rows` in `result`), whose own host carries no host.
+    static func keys(of result: [String: Any], rows: String) -> [String] {
+        let own = result["host"] as? String
+        return (result[rows] as? [[String: Any]] ?? []).map { row in
+            Session.key(name: row["name"] as? String ?? "", host: (row["host"] as? String).flatMap { $0 == own ? nil : $0 })
+        }
+    }
+    /// Whether it can be shown and typed in now: running, on a host that is reachable.
+    public var isReachable: Bool { connected && hostOnline != false }
+    /// When its host was last heard from, while the host is unreachable.
+    public var hostLastSeen: Date? { hostLastSeenAt.map { Date(timeIntervalSince1970: $0 / 1000) } }
 
     /// The runtime's rule for session names, which are also directory and file names.
     public static func isValidName(_ name: String) -> Bool {
@@ -72,6 +89,16 @@ public struct SessionListing: Decodable {
     public let terminals: [Session]
     public let totalCount: Int
     public let truncated: Bool
+    /// This runtime's host in its group, in a listing of every host's sessions.
+    public var host: String? = nil
+}
+
+/// A project as its host lists it (`repo.list`), with that host in a listing of every host's projects.
+public struct HostProject: Decodable, Hashable {
+    public let id: String
+    public let displayName: String?
+    public let path: String
+    public var host: String? = nil
 }
 
 /// An optional MCP config of a project: `.mcp/NAME.json` and the servers it names, or why it cannot be used.
@@ -102,9 +129,23 @@ public struct NotificationCursor: Codable, Equatable {
 
 public struct SessionService {
     public init() {}
-    /// This runtime's sessions, or with `hosts` every host's in its group.
+    /// This runtime's sessions, or with `hosts` every host's in its group, where only another host's carry `host`.
     public func list(hosts: Bool = false) async throws -> SessionListing {
-        try decode(await RuntimeRPC.call("terminal.list", hosts ? ["limit": 10000, "hosts": true] : ["limit": 10000]))
+        let listing: SessionListing = try decode(await RuntimeRPC.call("terminal.list", hosts ? ["limit": 10000, "hosts": true] : ["limit": 10000]))
+        guard let own = listing.host else { return listing }
+        let terminals = listing.terminals.map { session -> Session in
+            guard session.host == own else { return session }
+            var local = session
+            local.host = nil; local.hostOnline = nil; local.hostLastSeenAt = nil
+            return local
+        }
+        return SessionListing(terminals: terminals, totalCount: listing.totalCount, truncated: listing.truncated, host: own)
+    }
+    /// The projects of every other host in this runtime's group.
+    public func hostProjects() async throws -> [HostProject] {
+        let result = try await RuntimeRPC.call("repo.list", ["hosts": true])
+        let own = result["host"] as? String
+        return try decode(result["repos"] ?? [], as: [HostProject].self).filter { $0.host != nil && $0.host != own }
     }
     public func workspaces() async throws -> [Workspace] {
         let result = try await RuntimeRPC.call("worktree.list", ["limit": 10000])

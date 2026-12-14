@@ -65,6 +65,8 @@ test('runtimes in a group list each other\'s sessions, forward requests by host,
       return Object.entries(everywhere).every(([name, host]) => rows[name]?.host === host && rows[name]?.online) ? rows : null
     }, 15_000, 'every host listing every session')
   }
+  // Each names its own host, so a client tells its own sessions from the others'.
+  assert.deepEqual(await Promise.all([P, L, D].map(async (rpc) => (await rpc('terminal.list', { hosts: true })).host)), [home, 'laptop', 'desk'])
   // Without asking for hosts, a runtime lists only its own, as clients that know nothing of groups expect.
   assert.deepEqual((await L('terminal.list')).terminals.map((row: any) => row.title), ['beta'])
 

@@ -73,10 +73,15 @@ import OrcKit
 
 @MainActor final class SessionModel: ObservableObject {
     @Published var sessions: [Session] = [] {
-        didSet { hierarchy = SessionHierarchy(sessions: sessions) }
+        didSet { hierarchy = SessionHierarchy(sessions: sessions); regroup() }
     }
     private(set) var hierarchy = SessionHierarchy(sessions: [])
-    @Published var workspaces: [Workspace] = []
+    @Published var workspaces: [Workspace] = [] { didSet { regroup() } }
+    /// The other hosts' projects, for placing their sessions in this host's projects of the same name.
+    @Published var hostProjects: [HostProject] = [] { didSet { regroup() } }
+    /// Which project each session is in.
+    @Published private(set) var projects = SessionProjects(sessions: [], workspaces: [])
+    private func regroup() { projects = SessionProjects(sessions: sessions, workspaces: workspaces, hostProjects: hostProjects) }
     @Published var activities: [String: AgentActivity] = [:]
     @Published private(set) var unreadKeys: Set<String> = []
     @Published var selected: String?
@@ -170,7 +175,7 @@ import OrcKit
         revealWindow?()
     }
     func activity(for session: Session) -> AgentActivity {
-        reviewState.activity(for: session, base: session.connected ? activities[session.handle] ?? .unknown : .offline)
+        reviewState.activity(for: session, base: session.isReachable ? activities[session.handle] ?? .unknown : .offline)
     }
     func markRead(_ session: Session) {
         let previous = reviewState
@@ -183,7 +188,7 @@ import OrcKit
         do { try AgentReviewStore.save(reviewState); reviewError = nil }
         catch { reviewError = "Could not save agent review state: \(error.localizedDescription)" }
     }
-    func isMuted(_ session: Session) -> Bool { mutes.isMuted(session.name) }
+    func isMuted(_ session: Session) -> Bool { mutes.isMuted(session.key) }
     func statusLabel(for session: Session) -> String {
         ([session.isMarkedWaiting ? "Waiting" : nil, isMuted(session) ? "Notifications muted" : nil].compactMap { $0 }
             + [activity(for: session).label]).joined(separator: " · ")
@@ -191,7 +196,7 @@ import OrcKit
     /// Marks an agent as waiting on something, or clears the mark. Marking it also marks its new output read: its
     /// person knows where it stands.
     func setWaiting(_ waiting: Bool, for session: Session) async throws {
-        try await service.markWaiting(handle: session.handle, waiting)
+        try await service.markWaiting(handle: session.address, waiting)
         if waiting { markRead(session) }
         // A listing already under way may have been made before the mark.
         while loading { try? await Task.sleep(for: .milliseconds(50)) }
@@ -199,14 +204,14 @@ import OrcKit
     }
     func setMuted(_ muted: Bool, for session: Session) {
         var updated = mutes
-        updated.set(muted, for: session.name)
+        updated.set(muted, for: session.key)
         saveMutes(updated)
     }
     /// Renames a session; its notes and its mute follow it.
     func rename(_ session: Session, to name: String) async throws {
-        try await service.rename(handle: session.handle, name: name)
+        try await service.rename(handle: session.address, name: name)
         var updated = mutes
-        updated.rename(session.name, to: name.trimmingCharacters(in: .whitespacesAndNewlines))
+        updated.rename(session.key, to: Session.key(name: name.trimmingCharacters(in: .whitespacesAndNewlines), host: session.host))
         saveMutes(updated)
     }
     private func saveMutes(_ updated: SessionMutes) {
@@ -234,11 +239,13 @@ import OrcKit
     func refresh() async {
         guard !loading else { return }; loading = true; defer { loading = false }
         do {
-            async let listing = service.list()
+            async let listing = service.list(hosts: true)
             async let spaces = service.workspaces()
+            async let others = service.hostProjects()
             let result = try await listing
             async let activity = service.activities(for: result.terminals)
             workspaces = try await spaces
+            hostProjects = (try? await others) ?? []
             connected = true
             sessions = result.terminals
             activities = await activity
@@ -305,7 +312,7 @@ extension SessionModel {
     /// Ends the session and starts it again under its name, so its agent starts on its current version and continues
     /// its conversation. The restarted session stays selected if it was.
     func restart(_ session: Session) async throws {
-        let handle = try await service.restart(handle: session.handle)
+        let handle = try await service.restart(handle: session.address)
         let wasSelected = selected == session.id
         await refresh()
         if wasSelected, let restarted = sessions.first(where: { $0.handle == handle }) {
@@ -315,7 +322,7 @@ extension SessionModel {
     }
     /// Ends the session; an agent session joins the recently closed sessions.
     func close(_ session: Session) async throws {
-        try await service.close(handle: session.handle)
+        try await service.close(handle: session.address)
         closedListedFor = nil
         await refresh()
     }
@@ -329,7 +336,7 @@ extension SessionModel {
 enum SessionPlaceholder: Equatable {
     /// Nothing until the first listing, so the window does not flash a state that the listing replaces.
     case loading
-    case runtimeNotConnected, offline(String), noProjects, noSessions, noSelection
+    case runtimeNotConnected, offline(Session), noProjects, noSessions, noSelection
 }
 
 struct SessionWindow: View {
@@ -373,18 +380,18 @@ struct SessionWindow: View {
     /// Whether the selected session is a durable agent, which shows a chat view unless the terminal is chosen.
     var selectedIsDurable: Bool { selected?.agentIdentity == "durable" }
     /// Whether the selected session's terminal is showing.
-    var showsTerminal: Bool { selected.map { model.connected && $0.connected } ?? false }
+    var showsTerminal: Bool { selected.map { model.connected && $0.isReachable } ?? false }
     /// What shows in place of the terminal, or nil while the selected session's terminal shows.
     var placeholder: SessionPlaceholder? {
         if showsTerminal { return nil }
         if !model.connected { return selected != nil || model.error != nil ? .runtimeNotConnected : .loading }
-        if let selected { return .offline(selected.name) }
+        if let selected { return .offline(selected) }
         if model.workspaces.isEmpty { return .noProjects }
         return model.sessions.isEmpty ? .noSessions : .noSelection
     }
     var hierarchy: SessionHierarchy { model.hierarchy }
     var sections: [SessionSidebarSection] {
-        sidebarOrder.order.sections(of: model.sessions, workspaces: model.workspaces, collapsed: collapsedParents)
+        sidebarOrder.order.sections(of: model.sessions, projects: model.projects, collapsed: collapsedParents)
     }
     private var collapsedProjects: Binding<Set<String>> {
         Binding(get: { Set(collapsedProjectsStorage.split(separator: "\n").map(String.init)) },
@@ -462,8 +469,8 @@ struct SessionWindow: View {
         .sheet(item: $model.reopeningAs) { ReopenSessionView(model: model, closed: $0) }
         .sheet(isPresented: $model.showOpen) { OpenConversationView(model: model) }
         .onChange(of: model.selected) { _, _ in
-            if let selected, collapsedProjects.wrappedValue.contains(selected.worktreeId) {
-                collapsedProjects.wrappedValue.remove(selected.worktreeId)
+            if let selected, let project = model.projects.project(of: selected), collapsedProjects.wrappedValue.contains(project.id) {
+                collapsedProjects.wrappedValue.remove(project.id)
             }
             if let selected, let parent = hierarchy.parent(of: selected) { collapsedParents.remove(parent.id) }
             markVisibleOutputRead()
@@ -547,14 +554,15 @@ struct SessionWindow: View {
                 Text(selected.name).font(.system(size: 13, weight: .semibold)).lineLimit(1).truncationMode(.middle)
                     .layoutPriority(1)
                     .accessibilityAddTraits(.isHeader)
-                if let headline = briefs.briefs[selected.name]?.brief?.headline ?? selected.programStatus?.text {
+                if let headline = briefs.briefs[selected.key]?.brief?.headline ?? selected.programStatus?.text {
                     Text(headline).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1).help(headline)
                 }
             }
             Spacer(minLength: 0)
-            if selected != nil, HostSelection.current == nil {
+            if let selected, HostSelection.current == nil {
+                // A quick terminal is a shell on this Mac, in the session's folder.
                 ChromeButton(title: "Quick Terminal", systemImage: "terminal", shortcut: "⌘J") { openQuickTerminal(toggle: false) }
-                    .disabled(!showsTerminal)
+                    .disabled(!showsTerminal || selected.host != nil)
                     .accessibilityIdentifier("quick-terminal")
             }
         }
@@ -564,7 +572,7 @@ struct SessionWindow: View {
     }
     private func sessionRow(_ session: Session, name: String, hasChildren: Bool, isChild: Bool) -> some View {
         let row = SessionSidebarRow(session: session, name: name, activity: model.activity(for: session), muted: model.isMuted(session),
-                                    waiting: session.isMarkedWaiting, headline: briefs.briefs[session.name]?.brief?.headline,
+                                    waiting: session.isMarkedWaiting, headline: briefs.briefs[session.key]?.brief?.headline,
                                     isChild: isChild, childrenCollapsed: hasChildren ? collapsedParents.contains(session.id) : nil) {
             if !collapsedParents.insert(session.id).inserted { collapsedParents.remove(session.id) }
         }
@@ -578,7 +586,7 @@ struct SessionWindow: View {
                 Button(waiting ? "Clear Waiting" : "Mark as Waiting", systemImage: "hourglass") { setWaiting(!waiting, for: session) }
                     .help("Show that the agent waits on something to happen, until it next starts working")
             }
-            if !isChild, hierarchy.canCreateChild(of: session) {
+            if !isChild, session.host == nil, hierarchy.canCreateChild(of: session) {
                 Button("Create Child…", systemImage: "plus") { creatingChildOf = session }
             }
             Button("Rename Session…", systemImage: "pencil") { renamingSession = session }
@@ -660,9 +668,14 @@ struct SessionWindow: View {
                 ContentUnavailableView("Runtime Not Connected", systemImage: "bolt.horizontal.circle",
                                        description: Text("Orc is reconnecting to the session runtime."))
             }
-        case .offline(let name):
-            ContentUnavailableView("Session Offline", systemImage: "bolt.horizontal.circle",
-                                   description: Text("\(name) is not connected. Orc reconnects when it is available."))
+        case .offline(let session):
+            if let host = session.host, session.hostOnline == false {
+                ContentUnavailableView("\(host) Is Offline", systemImage: "bolt.horizontal.circle",
+                                       description: Text("\(session.name) runs on \(host), which this Mac last heard from \(session.hostLastSeen.map { $0.formatted(.relative(presentation: .named)) } ?? "a while ago"). Orc shows it again when \(host) is back."))
+            } else {
+                ContentUnavailableView("Session Offline", systemImage: "bolt.horizontal.circle",
+                                       description: Text("\(session.name) is not connected. Orc reconnects when it is available."))
+            }
         case .noProjects:
             ContentUnavailableView {
                 Label("No Projects", systemImage: "folder")

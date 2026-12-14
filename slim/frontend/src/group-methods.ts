@@ -7,7 +7,7 @@ const ADDRESSED: Record<string, string> = {
   'terminal.close': 'terminal', 'terminal.send': 'terminal', 'terminal.rename': 'terminal', 'terminal.restart': 'terminal',
   'terminal.markWaiting': 'terminal', 'terminal.agentStatus': 'terminal', 'slim.screen': 'terminal',
   'agent.send': 'to', 'agent.status': 'name', 'agent.wait': 'name',
-  'brief.refresh': 'name', 'brief.dismiss': 'name', 'pr.watch': 'name', 'pr.unwatch': 'name'
+  'brief.refresh': 'name', 'brief.dismiss': 'name', 'pr.watch': 'name', 'pr.unwatch': 'name', 'pr.resolve': 'name'
 }
 /** Methods that make something on the host their `host` parameter names, or act on a command running there. */
 const ON_HOST = ['terminal.create', 'agent.spawn', 'repo.add', 'mcp.list', 'exec.write', 'exec.read', 'host.readiness']
@@ -90,7 +90,7 @@ export function addressedHandlers(group: Group, raw: Handlers, isLocal: (target:
       const result = await handler(rest, context) as Record<string, any>
       if (hosts !== true || !group.active) return result
       const rows = group.merged(kind, Array.isArray(result[kind]) ? result[kind] : [])
-      return { ...result, [kind]: rows, ...(typeof result.totalCount === 'number' ? { totalCount: rows.length } : {}) }
+      return { ...result, [kind]: rows, host: group.name, ...(typeof result.totalCount === 'number' ? { totalCount: rows.length } : {}) }
     }
   }
   return { ...raw, ...wrapped }

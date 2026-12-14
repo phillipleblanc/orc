@@ -1,6 +1,6 @@
 import Foundation
 
-/// Sidebar placement is keyed by session name and never changes name-based parentage. The runtime keeps the keys
+/// Sidebar placement is keyed by session key (`Session.key`) and never changes name-based parentage. The runtime keeps the keys
 /// (`session.order.get`), and its Rex sync orders tabs as `rows(in:)` does.
 public struct SessionSidebarOrder: Equatable {
     public struct Row: Identifiable {
@@ -18,8 +18,8 @@ public struct SessionSidebarOrder: Equatable {
         let ranks = Dictionary(keys.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: min)
         func ordered<T>(_ values: [T], session: (T) -> Session) -> [T] {
             values.enumerated().sorted {
-                let left = ranks[session($0.element).name] ?? Int.max
-                let right = ranks[session($1.element).name] ?? Int.max
+                let left = ranks[session($0.element).key] ?? Int.max
+                let right = ranks[session($1.element).key] ?? Int.max
                 return left == right ? $0.offset < $1.offset : left < right
             }.map(\.element)
         }
@@ -44,9 +44,9 @@ public struct SessionSidebarOrder: Equatable {
             guard let first = indices.first, let last = indices.last,
                   (first...(last + 1)).contains(destination) else { return }
         }
-        let siblings = rows.filter { $0.parentID == row.parentID }.map { $0.session.name }
-        let anchor = rows.dropFirst(destination).first { $0.parentID == row.parentID }?.session.name
-        move(row.session.name, before: anchor, siblings: siblings)
+        let siblings = rows.filter { $0.parentID == row.parentID }.map { $0.session.key }
+        let anchor = rows.dropFirst(destination).first { $0.parentID == row.parentID }?.session.key
+        move(row.session.key, before: anchor, siblings: siblings)
     }
 
     private mutating func move(_ key: String, before anchor: String?, siblings: [String]) {
@@ -75,10 +75,15 @@ extension SessionSidebarOrder {
     /// Sessions grouped by project. Each project's rows keep this order and their parentage, and a
     /// project is placed where its first session is in this order.
     public func sections(of sessions: [Session], workspaces: [Workspace], collapsed: Set<String> = []) -> [SessionSidebarSection] {
-        let firstRow = Dictionary(rows(in: SessionHierarchy(sessions: sessions)).enumerated().map { ($0.element.session.worktreeId, $0.offset) },
-                                  uniquingKeysWith: min)
-        return SessionProjectFilter.projects(in: sessions, workspaces: workspaces).map { project in
-            let members = sessions.filter { $0.worktreeId == project.id }
+        sections(of: sessions, projects: SessionProjects(sessions: sessions, workspaces: workspaces), collapsed: collapsed)
+    }
+
+    public func sections(of sessions: [Session], projects: SessionProjects, collapsed: Set<String> = []) -> [SessionSidebarSection] {
+        let firstRow = Dictionary(rows(in: SessionHierarchy(sessions: sessions)).enumerated().compactMap { row in
+            projects.project(of: row.element.session).map { ($0.id, row.offset) }
+        }, uniquingKeysWith: min)
+        return projects.projects.map { project in
+            let members = sessions.filter { projects.project(of: $0)?.id == project.id }
             let hierarchy = SessionHierarchy(sessions: members)
             return SessionSidebarSection(project: project, hierarchy: hierarchy, rows: rows(in: hierarchy, collapsed: collapsed), count: members.count)
         }.sorted { (firstRow[$0.id] ?? .max, $0.project.name) < (firstRow[$1.id] ?? .max, $1.project.name) }

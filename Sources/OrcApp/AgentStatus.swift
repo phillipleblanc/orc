@@ -24,7 +24,7 @@ import OrcKit
     deinit { monitor?.cancel() }
 
     func load() async {
-        guard let result = try? await RuntimeRPC.call("brief.list"), let briefs = try? AgentBrief.list(from: result) else { return }
+        guard let result = try? await RuntimeRPC.call("brief.list", ["hosts": true]), let briefs = try? AgentBrief.list(from: result) else { return }
         if briefs != self.briefs { self.briefs = briefs }
         if !loaded { loaded = true }
         if let result = try? await RuntimeRPC.call("pr.list"), let pullRequests = try? AgentPullRequest.list(from: result), pullRequests != self.pullRequests {
@@ -32,7 +32,7 @@ import OrcKit
         }
     }
 
-    /// Asks the runtime to write a session's brief now.
+    /// Asks the runtime to write a session's brief now. `name` is the session's key.
     func refresh(_ name: String) async throws {
         let record = try await RuntimeRPC.call("brief.refresh", ["name": name])
         briefs[name] = try AgentBrief(record: record)

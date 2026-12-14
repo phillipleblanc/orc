@@ -47,10 +47,11 @@ public struct AgentBrief: Decodable, Equatable {
         self = try JSONDecoder().decode(AgentBrief.self, from: JSONSerialization.data(withJSONObject: record))
     }
 
-    /// The briefs in a `brief.list` result, by session name.
+    /// The briefs in a `brief.list` result, by session key.
     public static func list(from result: [String: Any]) throws -> [String: AgentBrief] {
         let data = try JSONSerialization.data(withJSONObject: result["briefs"] ?? [])
-        return Dictionary(try JSONDecoder().decode([AgentBrief].self, from: data).map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+        return Dictionary(zip(Session.keys(of: result, rows: "briefs"), try JSONDecoder().decode([AgentBrief].self, from: data)),
+                          uniquingKeysWith: { first, _ in first })
     }
 
     /// The brief as plain text, for `orc brief`.
