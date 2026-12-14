@@ -399,6 +399,51 @@ fn duration(seconds: f64) -> String {
 }
 
 pub fn brief(mut options: Args, json: bool) -> Result<()> {
+    if options.flag("--model") {
+        if let Some(host) = options.value("--host")? {
+            hosts::use_remote(&host)?;
+        }
+        if options.len() > 1 || options.first().is_some_and(|w| w.starts_with("--")) {
+            fail!("Usage: orc brief --model [PROVIDER/MODEL] [--host HOST] [--json]");
+        }
+        let chosen = options.first().map(str::to_string);
+        let result = match &chosen {
+            Some(model) => hosts::call("brief.configure", json!({ "model": model }), 30)?,
+            None => hosts::call("brief.settings", json!({}), 30)?,
+        };
+        if json {
+            emit(&result);
+            return Ok(());
+        }
+        let place = hosts::current_remote().map(|host| format!(" on {}", safe(&host))).unwrap_or_default();
+        let model = result.get("model").and_then(Value::as_str);
+        match model {
+            Some(model) => println!("Statuses{place} are written with {}.", safe(model)),
+            None => println!("No status model is chosen{place}, so no statuses are written."),
+        }
+        if result.get("evaluating").and_then(Value::as_bool) == Some(true) {
+            println!("Orc is checking it on sample statuses; `orc brief --eval` waits for the result.");
+        } else if let Some(evaluation) = result.get("evaluation").filter(|e| e.is_object()) {
+            println!(
+                "It passed {} of {} status checks.",
+                evaluation.get("passed").and_then(Value::as_i64).unwrap_or(0),
+                evaluation.get("total").and_then(Value::as_i64).unwrap_or(0)
+            );
+        }
+        if chosen.is_none() {
+            let models = result.get("models").and_then(Value::as_array).cloned().unwrap_or_default();
+            if models.is_empty() {
+                println!("Pi{place} offers no models; sign in with `pi /login` or add a provider to Pi's models.json.");
+            } else {
+                println!("Pi{place} offers:");
+                for candidate in models {
+                    let name = candidate.get("model").and_then(Value::as_str).unwrap_or("");
+                    println!("{} {}", if Some(name) == model { "*" } else { " " }, safe(name));
+                }
+            }
+        }
+        return Ok(());
+    }
     if options.flag("--eval") {
         if options.len() > 1 || options.first().is_some_and(|w| w.starts_with("--")) {
             fail!("Usage: orc brief --eval [PROVIDER/MODEL] [--json]");

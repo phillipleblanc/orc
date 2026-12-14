@@ -58,11 +58,15 @@ orc brief cayenne-caching-cdc --clear-needs-you                  # Mark what it 
 orc brief cayenne-caching-cdc --add-pr OWNER/REPO#123            # Link a pull request the status missed
 orc brief cayenne-caching-cdc --remove-pr OWNER/REPO#124         # Unlink one it got wrong
 orc brief --eval                         # Check the status model on sample statuses
+orc brief --model                        # The status model, and the models Pi offers
+orc brief --model PROVIDER/MODEL --host NAME  # Choose the status model of another host of the group
 ```
 
 `--clear-needs-you` does what marking the question read in Orc does: the status drops it, and later statuses don't ask it again. `--add-pr` and `--remove-pr` link and unlink [pull requests](#pull-requests), as `orc pr watch` and `orc pr unwatch` do.
 
 Choosing a status model checks it first: Orc asks it for four sample statuses, from transcripts of an agent that opened a pull request, one that pushed to another, one asking you a question, and one at work, and grades each answer by fixed rules (a well-formed status with three next steps, the question noticed, the right pull requests reported and no others). Settings shows what it got wrong, with **Check Again**; `orc brief --eval [PROVIDER/MODEL]` runs the same checks from the terminal.
+
+Each host of a [group](cli.md#hosts) writes the statuses of its own agents with its own status model, from its own Pi. `orc brief --model PROVIDER/MODEL` chooses it, as Settings does, and checks it the same way; with `--host NAME` it chooses the model of another host of the group, such as one with no Settings window.
 
 Statuses are kept in the runtime profile under `briefs/`, the model in `brief-settings.json`, and each model's checks in `brief-evals.json`.
 

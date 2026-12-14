@@ -502,6 +502,7 @@ orc brief NAME [--refresh] [--json]      Where an agent's work stands: goal, pro
 orc brief NAME --add-pr URL              Link a pull request to an agent's status, from another agent if need be
 orc brief NAME --remove-pr URL           Unlink one; the agent's status won't link it again
 orc brief NAME --clear-needs-you         Mark what the agent's status says it needs from you as read
+orc brief --model [MODEL] [--host HOST]  Show or choose the model statuses are written with
 orc brief --eval [MODEL] [--json]        Check how well a status model writes statuses (default: the chosen one)
 orc pr [NAME] [--json]                   Pull requests Orc watches for agents
 orc pr watch|unwatch NAME URL [--json]   Link a pull request to an agent, or unlink it
