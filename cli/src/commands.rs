@@ -41,6 +41,7 @@ pub fn run(args: Vec<String>) -> Result<i32> {
         "brief" => agents::brief(options, json)?,
         "pr" => agents::pr(options, json)?,
         "notify" => notify(options, json)?,
+        "usage" => usage(options, json)?,
         "close" => close(options, json)?,
         "attach" => {
             if json {
@@ -354,6 +355,95 @@ fn notify(options: Args, json: bool) -> Result<()> {
     Ok(())
 }
 
+/// The agents' subscription usage on this computer, as Orc's usage popover shows it.
+fn usage(mut options: Args, json: bool) -> Result<()> {
+    let refresh = options.flag("--refresh");
+    if options.len() != 0 {
+        fail!("Usage: orc usage [--refresh] [--json]");
+    }
+    let result = runtime::call("usage.read", json!({ "refresh": if refresh { "force" } else { "stale" } }), 90)?;
+    if json {
+        emit(&result);
+    } else {
+        println!("{}", usage_text(&result, crate::util::now_ms()));
+    }
+    Ok(())
+}
+
+fn usage_text(result: &Value, now: f64) -> String {
+    let providers: Vec<&Value> = result.get("providers").and_then(Value::as_array).map(|all| all.iter().filter(|p| p.get("status").and_then(Value::as_str) != Some("unavailable")).collect()).unwrap_or_default();
+    if providers.is_empty() {
+        return "No Claude, Codex or Antigravity subscription is signed in on this computer.".into();
+    }
+    let text = |value: &Value, key: &str| value.get(key).and_then(Value::as_str).map(str::to_string);
+    // Each row's label is padded to the longest, so every agent's bars line up; a group's rows are indented two more.
+    let width = providers.iter().flat_map(|p| p.get("windows").and_then(Value::as_array).into_iter().flatten())
+        .filter_map(|w| w.get("label").and_then(Value::as_str).map(|l| l.chars().count() + if w.get("group").is_some_and(Value::is_string) { 2 } else { 0 }))
+        .max()
+        .unwrap_or(0);
+    let mut lines = Vec::new();
+    for provider in providers {
+        let mut header = text(provider, "name").unwrap_or_default();
+        if let Some(plan) = text(provider, "plan") {
+            header = format!("{header} {plan}");
+        }
+        if let Some(credits) = provider.get("resetCredits").and_then(Value::as_i64).filter(|n| *n > 0) {
+            header = format!("{header} · {credits} free rate-limit reset{} available", if credits == 1 { "" } else { "s" });
+        }
+        lines.push(safe(&header));
+        let windows = provider.get("windows").and_then(Value::as_array).cloned().unwrap_or_default();
+        let error = text(provider, "error");
+        if windows.is_empty() {
+            lines.push(format!("  {}", safe(error.as_deref().unwrap_or("No usage reported"))));
+            continue;
+        }
+        if provider.get("status").and_then(Value::as_str) == Some("error") {
+            let age = provider.get("updatedAt").and_then(Value::as_f64).map(|at| format!(" Showing usage from {}.", since_text(at))).unwrap_or_default();
+            lines.push(format!("  Could not refresh: {}.{age}", safe(error.as_deref().unwrap_or("unknown error"))));
+        }
+        let mut group: Option<String> = None;
+        for window in &windows {
+            let indent = match text(window, "group") {
+                Some(name) => {
+                    if group.as_deref() != Some(&name) {
+                        lines.push(format!("  {}", safe(&name)));
+                        group = Some(name);
+                    }
+                    "    "
+                }
+                None => "  ",
+            };
+            let label_width = if indent.len() == 4 { width - 2 } else { width };
+            let percent = window.get("usedPercent").and_then(Value::as_f64).unwrap_or(0.0).clamp(0.0, 100.0);
+            let filled = (percent / 10.0).round() as usize;
+            let reset = window.get("resetsAt").and_then(Value::as_f64).map(|at| format!("  resets in {}", usage_duration(at - now))).unwrap_or_default();
+            lines.push(format!(
+                "{indent}{:<label_width$}  {}{} {:>3}%{reset}",
+                safe(&text(window, "label").unwrap_or_default()),
+                "█".repeat(filled),
+                "░".repeat(10 - filled),
+                percent.round() as i64
+            ));
+        }
+    }
+    lines.join("\n")
+}
+
+/// A length of time, coarsely: "now", "<1m", "45m", "2h 13m", "3d 4h".
+fn usage_duration(milliseconds: f64) -> String {
+    if milliseconds <= 0.0 {
+        return "now".into();
+    }
+    let minutes = (milliseconds / 60_000.0) as u64;
+    let (hours, days) = (minutes / 60, minutes / 1440);
+    match () {
+        _ if minutes < 1 => "<1m".into(),
+        _ if minutes < 60 => format!("{minutes}m"),
+        _ if hours >= 24 => if hours % 24 > 0 { format!("{days}d {}h", hours % 24) } else { format!("{days}d") },
+        _ => if minutes % 60 > 0 { format!("{hours}h {}m", minutes % 60) } else { format!("{hours}h") },
+    }
+}
+
 fn close(options: Args, json: bool) -> Result<()> {
     if !options.one() {
         fail!("Usage: orc close NAME [--json]");
@@ -508,6 +598,7 @@ orc pr [NAME] [--json]                   Pull requests Orc watches for agents
 orc pr watch|unwatch NAME URL [--json]   Link a pull request to an agent, or unlink it
 orc wake DURATION|pid PID|SCRIPT [MSG]  Message this agent session later (orc wake --help)
 orc notify MESSAGE [--json]              Show MESSAGE as an Orc notification, even for a muted session
+orc usage [--refresh] [--json]           Claude, Codex and Antigravity usage: each limit's share used and its reset
 orc pair-phone [--address IP | --relay HOST] Show a phone pairing QR (LAN/Tailscale, or a relay)
                [--rotate] [--link | --json]
 orc phones [--json]                      List phone grants and network addresses
@@ -537,3 +628,32 @@ Project selectors accept a name, absolute path, path:/absolute/path, or id:ID.
 Set defaultSessionType and defaultProject in ~/.config/orc/config.json, or in Orc's Settings.
 Use terminal for a session without an agent.
 ORC_CONFIG_DIR selects Orc's settings; ORC_RUNTIME_DIR selects the runtime profile.";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usage_lines() {
+        let hour = 3_600_000.0;
+        let result = json!({ "providers": [
+            { "provider": "claude", "name": "Claude", "plan": "Max 20x", "status": "ok", "windows": [
+                { "kind": "weekly", "label": "Weekly", "usedPercent": 48, "resetsAt": 11.0 * hour + 300_000.0 }
+            ] },
+            { "provider": "codex", "name": "Codex", "plan": "Team", "status": "unavailable", "error": "Not signed in", "windows": [] },
+            { "provider": "agy", "name": "Antigravity", "plan": null, "status": "error", "error": "agy failed", "updatedAt": 0, "windows": [
+                { "kind": "session", "label": "Session", "group": "Gemini Models", "usedPercent": 2.9, "resetsAt": 26.0 * hour }
+            ] }
+        ] });
+        let text = usage_text(&result, 0.0);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], "Claude Max 20x");
+        assert_eq!(lines[1], "  Weekly     █████░░░░░  48%  resets in 11h 5m");
+        assert_eq!(lines[2], "Antigravity");
+        assert!(lines[3].starts_with("  Could not refresh: agy failed."));
+        assert_eq!(lines[4], "  Gemini Models");
+        assert_eq!(lines[5], "    Session  ░░░░░░░░░░   3%  resets in 1d 2h");
+        assert_eq!(lines.len(), 6);
+        assert_eq!(usage_text(&json!({ "providers": [] }), 0.0), "No Claude, Codex or Antigravity subscription is signed in on this computer.");
+    }
+}
