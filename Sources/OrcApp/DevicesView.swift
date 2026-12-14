@@ -76,6 +76,8 @@ struct DeviceGroup: Identifiable, Equatable {
     @Published private(set) var hosts: [RemoteHost] = []
     /// What other hosts of this Mac's group may start on it; nil on a runtime without a say over it.
     @Published private(set) var commands: HostCommandSettings?
+    /// This Mac's group of hosts; nil when Orc shows another Mac.
+    @Published private(set) var group: HostGroup?
     @Published private(set) var loaded = false
     @Published var error: String?
     /// The Mac Orc shows, when it is another one; phones and computers are paired on the Mac whose runtime it is.
@@ -93,6 +95,8 @@ struct DeviceGroup: Identifiable, Equatable {
     /// Whether this Mac is in a group or another host has asked something of it.
     var hasHostCommands: Bool { commands.map { !$0.hosts.isEmpty || !$0.log.isEmpty } ?? false }
 
+    var hasHosts: Bool { group.map { !$0.hosts.isEmpty } ?? false }
+
     var connectedCount: Int { (phones?.devices.filter(\.connected).count ?? 0) + (computers?.devices.filter(\.connected).count ?? 0) }
     var pairedCount: Int { (phones?.devices.filter(\.isPaired).count ?? 0) + (computers?.devices.filter(\.isPaired).count ?? 0) }
 
@@ -104,10 +108,12 @@ struct DeviceGroup: Identifiable, Equatable {
             async let computerStatus = DesktopPairingService.status()
             let (phones, computers) = try await (phoneStatus, computerStatus)
             let commands = try? await HostCommandsService.settings()
+            let group = try? await HostGroup.load()
             guard !Task.isCancelled else { return }
             self.phones = phones
             self.computers = computers
             self.commands = commands
+            self.group = group
             if !quiet { error = nil }
         } catch {
             if !quiet { self.error = error.localizedDescription }
@@ -141,17 +147,21 @@ struct DeviceGroup: Identifiable, Equatable {
 
 /// The Devices sheet: what uses this Mac, ordered by when it last did, and pairing phones, computers and other Macs.
 struct DevicesView: View {
-    enum Pane: String, Identifiable { case list, phone, computer, connect; var id: Self { self } }
+    enum Pane: String, Identifiable { case list, phone, computer, connect, addHost; var id: Self { self } }
 
     let theme: TerminalTheme
+    /// Runs an `orc host` command in a session of its own and shows it; nil where Orc cannot.
+    let run: ((HostCommand) async throws -> Void)?
     @State private var pane: Pane
     /// Opened from a link waiting to pair: show its code or copy its link at once.
     @State private var resume: DeviceRow?
     @StateObject private var model: DevicesModel
     @Environment(\.dismiss) private var dismiss
 
-    init(pane: Pane = .list, resume: DeviceRow? = nil, theme: TerminalTheme, model: DevicesModel? = nil) {
+    init(pane: Pane = .list, resume: DeviceRow? = nil, theme: TerminalTheme, model: DevicesModel? = nil,
+         run: ((HostCommand) async throws -> Void)? = nil) {
         self.theme = theme
+        self.run = run
         _pane = State(initialValue: pane)
         _resume = State(initialValue: resume)
         _model = StateObject(wrappedValue: model ?? DevicesModel())
@@ -160,10 +170,11 @@ struct DevicesView: View {
     var body: some View {
         VStack(spacing: 0) {
             switch pane {
-            case .list: DeviceList(model: model, theme: theme, open: open, done: { dismiss() })
+            case .list: DeviceList(model: model, theme: theme, open: open, perform: run.map { _ in perform }, done: { dismiss() })
             case .phone: PairPhonePane(model: model, theme: theme, resume: resume != nil, back: showList, done: { dismiss() })
             case .computer: PairComputerPane(model: model, theme: theme, resume: resume, back: showList, done: { dismiss() })
             case .connect: ConnectMacPane(model: model, theme: theme, back: showList, done: { dismiss() })
+            case .addHost: AddHostPane(model: model, theme: theme, perform: run.map { _ in perform }, back: showList, done: { dismiss() })
             }
         }
         .frame(width: 640, height: pane == .list ? 540 : nil)
@@ -185,6 +196,13 @@ struct DevicesView: View {
     private func showList() {
         resume = nil
         pane = .list
+    }
+
+    private func perform(_ command: HostCommand) {
+        guard let run else { return }
+        Task {
+            do { try await run(command) } catch { model.error = error.localizedDescription; pane = .list }
+        }
     }
 }
 
@@ -276,6 +294,7 @@ private struct DeviceList: View {
     @ObservedObject var model: DevicesModel
     let theme: TerminalTheme
     let open: (DevicesView.Pane, DeviceRow?) -> Void
+    let perform: ((HostCommand) -> Void)?
     let done: () -> Void
     @State private var removal: Removal?
 
@@ -293,11 +312,14 @@ private struct DeviceList: View {
                 }
                 if !model.loaded {
                     ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if groups.isEmpty && !model.hasHostCommands {
+                } else if groups.isEmpty && !model.hasHostCommands && !model.hasHosts {
                     empty
                 } else {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 0) {
+                            if let group = model.group, model.hasHosts {
+                                HostsSection(group: group, theme: theme, now: context.date, perform: perform)
+                            }
                             ForEach(groups) { group in
                                 band(group, now: context.date)
                             }
@@ -333,13 +355,14 @@ private struct DeviceList: View {
                 Button("Pair a Phone…") { open(.phone, nil) }
                 Button("Pair a Computer…") { open(.computer, nil) }
                 Divider()
+                if perform != nil { Button("Add a Linux Host…") { open(.addHost, nil) } }
             }
             Button("Connect to a Mac…") { open(.connect, nil) }
         } label: {
             Label("Pair", systemImage: "plus")
         }
         .menuStyle(.button).fixedSize()
-        .help("Pair a phone or a computer with this Mac, or connect to another Mac")
+        .help("Pair a phone or a computer with this Mac, add a Linux host to its group, or connect to another Mac")
     }
 
     private func band(_ group: DeviceGroup, now: Date) -> some View {
@@ -381,6 +404,105 @@ private struct DeviceList: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// The other hosts of this Mac's group: whether each is reachable, which Orc it runs, and updating or removing it.
+struct HostsSection: View {
+    let group: HostGroup
+    let theme: TerminalTheme
+    let now: Date
+    let perform: ((HostCommand) -> Void)?
+    @State private var removing: HostGroup.Host?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("Hosts").font(.system(size: 12.5, weight: .semibold))
+                Text("\(group.hosts.count)").font(.system(size: 12)).foregroundStyle(theme.secondaryText)
+                Spacer()
+                Text(standing).font(.system(size: 12)).foregroundStyle(group.connected == false ? theme.warning : theme.secondaryText)
+                    .lineLimit(1).help(group.error ?? "")
+            }
+            .padding(.horizontal, 8).padding(.top, 16).padding(.bottom, 4)
+            ForEach(group.hosts) { host in
+                HostRowView(host: host, ownVersion: group.version, theme: theme, now: now, perform: perform, remove: { removing = $0 })
+            }
+        }
+        .confirmationDialog("Remove \(removing?.name ?? "")?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+                            presenting: removing) { host in
+            Button("Remove", role: .destructive) { perform?(.remove(name: host.name)) }
+        } message: { host in
+            Text("Orc takes \(host.name) out of the group and uninstalls its runtime there over SSH. Its sessions' records stay on \(host.name).")
+        }
+    }
+
+    private var standing: String {
+        switch group.role {
+        case "primary": "This Mac is the group's primary"
+        case "member": group.connected == false ? "Can't reach \(group.primary ?? "the primary")" : "In \(group.primary ?? "the primary")'s group"
+        default: ""
+        }
+    }
+}
+
+/// One host of the group on one line, like a device's.
+private struct HostRowView: View {
+    let host: HostGroup.Host
+    let ownVersion: String?
+    let theme: TerminalTheme
+    let now: Date
+    let perform: ((HostCommand) -> Void)?
+    let remove: (HostGroup.Host) -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "server.rack").font(.system(size: 13)).foregroundStyle(theme.secondaryText).frame(width: 20)
+                .accessibilityHidden(true)
+            Text(host.name).font(.system(size: 13, weight: .semibold)).lineLimit(1).layoutPriority(1)
+            Text(detail).font(.system(size: 12)).foregroundStyle(theme.secondaryText).lineLimit(1).truncationMode(.middle)
+            if let version = host.version, let ownVersion, version != ownVersion {
+                Text("another Orc").font(.system(size: 12)).foregroundStyle(theme.warning)
+                    .help("\(host.name) runs Orc \(version) and this Mac \(ownVersion). Update installs this Mac's Orc there.")
+            }
+            Spacer(minLength: 8)
+            state
+            if let perform {
+                Menu {
+                    Button("Update") { perform(.update(name: host.name)) }
+                    if host.role != "primary" { Button("Remove…", role: .destructive) { remove(host) } }
+                } label: {
+                    Image(systemName: "ellipsis").frame(width: 22, height: 20).contentShape(Rectangle())
+                }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .help("Update or remove \(host.name)")
+                .accessibilityLabel("More for \(host.name)")
+            }
+        }
+        .padding(.horizontal, 8).frame(height: 36)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(hovering ? 0.06 : 0)))
+        .onHover { hovering = $0 }
+        .accessibilityElement(children: .contain)
+    }
+
+    private var detail: String {
+        ([host.role == "primary" ? "Primary" : nil, host.sessions == 1 ? "1 session" : "\(host.sessions) sessions"]
+            + [host.version.map { "Orc \($0)" }]).compactMap { $0 }.joined(separator: " · ")
+    }
+
+    @ViewBuilder private var state: some View {
+        if host.online {
+            HStack(spacing: 6) {
+                Circle().fill(.green).frame(width: 7, height: 7)
+                Text("Online").font(.system(size: 12))
+            }
+        } else if let seen = host.lastSeenAt.map({ Date(timeIntervalSince1970: $0 / 1000) }) {
+            Text("Offline, seen " + DeviceDates.relative(seen, now: now)).font(.system(size: 12)).foregroundStyle(theme.secondaryText)
+                .help("Last seen \(seen.formatted(date: .abbreviated, time: .shortened))")
+        } else {
+            Text("Not connected yet").font(.system(size: 12)).foregroundStyle(theme.secondaryText)
+        }
     }
 }
 
@@ -887,5 +1009,70 @@ private struct ConnectMacPane: View {
             connected = try RemoteHosts.save(try await RemoteHosts.verify(link: link, name: trimmedName))
             await model.refresh(quiet: true)
         } catch { self.error = error.localizedDescription }
+    }
+}
+
+/// Adds a Linux computer to this Mac's group: Orc installs its runtime there over SSH, in a session that shows how it goes.
+private struct AddHostPane: View {
+    @ObservedObject var model: DevicesModel
+    let theme: TerminalTheme
+    let perform: ((HostCommand) -> Void)?
+    let back: () -> Void
+    let done: () -> Void
+    @State private var name = ""
+    @State private var ssh = ""
+    @State private var address = ""
+    @FocusState private var focused: Bool
+
+    /// With no group yet, the new host becomes its primary, which this Mac dials at the address given.
+    private var primary: Bool { (model.group?.role ?? "alone") == "alone" }
+    private var asksAddress: Bool { model.group?.role != "member" }
+    private var validName: Bool { name.range(of: #"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$"#, options: .regularExpression) != nil }
+    private var valid: Bool { validName && (!asksAddress || !address.trimmingCharacters(in: .whitespaces).isEmpty) }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            DevicesHeader(theme: theme, title: "Add a Linux Host", subtitle: model.group.map { $0.role == "alone" ? "" : "To \($0.primary ?? $0.name)'s group" }, back: back) {
+                DoneButton(done: done)
+            }
+            Hairline(theme: theme)
+            VStack(alignment: .leading, spacing: 16) {
+                Text(primary
+                     ? "Orc installs its runtime on a Linux computer over SSH, with your SSH settings, and makes it the group's primary: the host that stays on, which this Mac and the others connect to."
+                     : "Orc installs its runtime on a Linux computer over SSH, with your SSH settings, and adds it to the group.")
+                    .foregroundStyle(theme.secondaryText).fixedSize(horizontal: false, vertical: true)
+                Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 10) {
+                    GridRow {
+                        Text("Name").gridColumnAlignment(.trailing)
+                        TextField("home-server", text: $name).textFieldStyle(.roundedBorder).focused($focused)
+                    }
+                    GridRow {
+                        Text("SSH destination")
+                        TextField(name.isEmpty ? "user@host, or a Host in ~/.ssh/config" : name, text: $ssh).textFieldStyle(.roundedBorder)
+                    }
+                    if asksAddress {
+                        GridRow {
+                            Text("Address")
+                            TextField(primary ? "Where this Mac reaches it: 192.168.1.20" : "Where it reaches this Mac: 192.168.1.10", text: $address)
+                                .textFieldStyle(.roundedBorder)
+                        }
+                    }
+                }
+                if !name.isEmpty && !validName {
+                    DeviceError(theme: theme, message: "Name a host with letters, digits, dots, dashes or underscores.")
+                }
+                Text("It runs in a session of its own, where SSH can ask for a password or whether to trust the host.")
+                    .font(.callout).foregroundStyle(theme.secondaryText)
+                HStack {
+                    Spacer()
+                    Button("Add Host") {
+                        perform?(.add(name: name, ssh: ssh.trimmingCharacters(in: .whitespaces), address: asksAddress ? address.trimmingCharacters(in: .whitespaces) : "", primary: primary))
+                    }
+                    .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).disabled(!valid || perform == nil)
+                }
+            }
+            .padding(20)
+        }
+        .onAppear { focused = true }
     }
 }

@@ -19,6 +19,7 @@ import { Catalog } from './catalog.ts'
 import { clientEventMethods } from './client-events.ts'
 import { CommandQueue, HostCommands } from './exec.ts'
 import { Group } from './group.ts'
+import { readiness } from './readiness.ts'
 import { addressedHandlers, groupAdminHandlers, groupHandlers } from './group-methods.ts'
 import { createHandlers, createSessionStreams } from './methods.ts'
 import { MOBILE_METHODS } from './mobile-methods.ts'
@@ -51,8 +52,10 @@ import { WakeDirectory } from './wakes.ts'
 import { NotificationQueue } from './notifications.ts'
 import { ConnectionSubscriptions } from './subscriptions.ts'
 import { WebSocketRpcServer } from './websocket-server.ts'
+import { sourceDigest } from './version.ts'
 
-const VERSION = '0.1.0'
+/** Orc's version, and which build of its runtime: hosts in a group running the same Orc report the same version. */
+const VERSION = `0.1.0+${await sourceDigest(import.meta.dirname)}`
 // Orca's port: paired phones keep the endpoint they were given.
 const DEFAULT_PORT = 6768
 const here = dirname(fileURLToPath(import.meta.url))
@@ -180,6 +183,7 @@ const ownerHandlers: Handlers = {
   'exec.settings': () => hostCommands.settings(),
   'exec.configure': (params, context) => hostCommands.configure(params, context),
   'exec.approve': (params, context) => hostCommands.approve(params, context),
+  'host.readiness': async () => ({ host: group.name, items: await readiness(await loginEnvironment()) }),
   ...hostDataHandlers({ store, catalog, projects }),
   ...orderHandlers(order),
   'brief.list': () => ({ briefs: briefs.list() }),
@@ -249,7 +253,8 @@ const local = async (method: string, params: Record<string, any>, origin?: strin
   return handler(params, origin ? { ...groupContext, origin } : groupContext)
 }
 const group = new Group({
-  profile, devices, publicKeyB64: Buffer.from(keypair.publicKey).toString('base64'), local, log,
+  profile, devices, publicKeyB64: Buffer.from(keypair.publicKey).toString('base64'), local, log, version: VERSION,
+  disconnect: (deviceId) => websocket.disconnectDevice(deviceId),
   // Another host's session's notification, shown here as SESSION@HOST.
   inject: (host, note) => {
     try {

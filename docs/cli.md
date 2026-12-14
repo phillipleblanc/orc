@@ -68,6 +68,21 @@ In a terminal that shows program status ([OSC 7501](https://www.superlogical.com
 
 Runtimes on several machines can form a group, so agents keep working on one machine while another is asleep or offline. One host, the **primary**, should be a machine that stays on; the others, this Mac included, are **members** that connect to it over your LAN or VPN. Every host's sessions are listed together, and any session can be messaged, read or closed from any host.
 
+A Linux computer (x86-64 or arm64, with systemd) joins with `orc host add`, run on this Mac. It installs Orc's runtime there over SSH, with your SSH configuration, and adds the computer to the group; the runtime comes from Orc.app, so the host downloads nothing.
+
+```sh
+orc host add home-server --primary --address 192.168.1.20   # The first host, which becomes the group's primary
+orc host add build-box --ssh me@build-box.lan               # Another host, into the group
+orc host check build-box                    # Which agents it has, whether they are signed in, and git signing
+orc host check build-box --sign-in codex    # Sign in there, in a session of its own, attached here
+orc host update                             # Install this Mac's Orc on every other host
+orc host remove build-box                   # Take it out of the group, and its runtime off it
+```
+
+The SSH destination is the host's name unless `--ssh` gives another; Orc remembers it for `update` and `remove`. Orc installs the runtime in `~/.local/share/orc`, runs it as a systemd user service with lingering on, so it keeps running after you log out, and links `orc` into `~/.local/bin`. It listens on port 6768, or the one `--port` gives. `--address` is how this Mac reaches a new primary, or how a new host reaches this Mac when this Mac is the primary; from a member, a new host gets the address the member reaches the primary at. When this Mac cannot reach a new primary, Orc names the firewall rule its port needs; `--open-port` adds that rule there, with sudo. `update` keeps the runtime it replaces, and goes back to it when the new one does not start. `remove` leaves the host's session records in `~/.config/orc`; `--keep-installed` only takes it out of the group. `orc host` shows which Orc each host runs. Orc's Devices sheet lists the hosts with Update and Remove, and adds one from Add a Linux Host in its Pair menu.
+
+Other computers, and hosts set up by hand, join with a link from the primary:
+
 ```sh
 orc host invite laptop --address 192.168.1.20   # On the primary: a link for a host named laptop
 pbpaste | orc host join --name laptop           # On that host: join with the copied link

@@ -421,7 +421,13 @@ struct SessionWindow: View {
         .background(TerminalWindowBackground(engine: ghostty, showingTerminal: showsTerminal).allowsHitTesting(false).accessibilityHidden(true))
         .sheet(isPresented: $model.showCreate) { CreateSessionView(model: model) }
         .sheet(isPresented: $model.showProject) { AddProjectView(model: model) }
-        .sheet(item: $model.devicesPane) { DevicesView(pane: $0, theme: GhosttyEngine.shared.theme) }
+        .sheet(item: $model.devicesPane) { pane in
+            DevicesView(pane: pane, theme: GhosttyEngine.shared.theme, run: HostSelection.current == nil ? { command in
+                let orc = Bundle.main.resourceURL?.appendingPathComponent("orc").path ?? "orc"
+                let handle = try await model.service.run(name: command.sessionName, command: command.shellCommand(orc: orc))
+                await model.refresh(); model.selected = handle; model.devicesPane = nil
+            } : nil)
+        }
         .sheet(item: $creatingChildOf) { CreateSessionView(model: model, parent: $0) }
         .sheet(item: $renamingSession) { RenameSessionView(model: model, session: $0) }
         .alert("Close “\(closingSession?.name ?? "")”?", isPresented: Binding(get: { closingSession != nil }, set: { if !$0 { closingSession = nil } }),

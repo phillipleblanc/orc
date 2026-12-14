@@ -6,6 +6,7 @@ mod attach;
 mod config;
 mod crypto;
 mod devices;
+mod enroll;
 mod error;
 mod exec;
 mod frames;

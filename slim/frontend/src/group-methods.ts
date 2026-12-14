@@ -10,7 +10,7 @@ const ADDRESSED: Record<string, string> = {
   'brief.refresh': 'name', 'brief.dismiss': 'name', 'pr.watch': 'name', 'pr.unwatch': 'name'
 }
 /** Methods that make something on the host their `host` parameter names, or act on a command running there. */
-const ON_HOST = ['terminal.create', 'agent.spawn', 'repo.add', 'mcp.list', 'exec.write', 'exec.read']
+const ON_HOST = ['terminal.create', 'agent.spawn', 'repo.add', 'mcp.list', 'exec.write', 'exec.read', 'host.readiness']
 /** Lists that include every host's rows when asked with `hosts: true`. */
 const LISTS: Record<string, keyof HostRows> = { 'terminal.list': 'terminals', 'agent.list': 'agents', 'brief.list': 'briefs', 'repo.list': 'repos' }
 
@@ -102,6 +102,7 @@ export function groupAdminHandlers(group: Group, port: () => number): Handlers {
     'host.invite': (params) => group.invite(String(params.name ?? ''), String(params.address ?? ''), port()),
     'host.join': (params) => group.join(String(params.link ?? ''), String(params.name ?? '')),
     'host.rename': (params) => group.rename(String(params.name ?? '')),
+    'host.remove': (params) => group.remove(String(params.name ?? '')),
     'host.connection': (params) => group.connection(String(params.host ?? '')),
     'host.list': () => group.list()
   }

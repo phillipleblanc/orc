@@ -17,6 +17,9 @@ pub fn host(mut options: Args, json: bool) -> Result<()> {
         fail!("orc host is for a host's own runtime, not a sandboxed agent's machine.");
     }
     let action = if options.len() == 0 { "list".to_string() } else { options.words.remove(0) };
+    if let Some(result) = crate::enroll::host(&action, &mut options, json) {
+        return result;
+    }
     match action.as_str() {
         "list" => {
             if options.len() != 0 {
@@ -81,7 +84,7 @@ pub fn host(mut options: Args, json: bool) -> Result<()> {
                 println!("Refused.");
             }
         }
-        _ => fail!("Usage: orc host [list|invite|join|name|commands|approve|deny]"),
+        _ => fail!("Usage: orc host [list|add|update|remove|check|invite|join|name|commands|approve|deny]"),
     }
     Ok(())
 }
@@ -152,10 +155,11 @@ fn host_lines(result: &Value) -> Vec<String> {
                 format!("offline{}", host.get("lastSeenAt").and_then(Value::as_f64).map(|at| format!(", seen {}", since_text(at))).unwrap_or_default())
             };
             format!(
-                "  {}\t{}\t{state}\t{} sessions",
+                "  {}\t{}\t{state}\t{} sessions{}",
                 safe(host.get("name").and_then(Value::as_str).unwrap_or("?")),
                 host.get("role").and_then(Value::as_str).unwrap_or(""),
-                host.get("sessions").and_then(Value::as_i64).unwrap_or(0)
+                host.get("sessions").and_then(Value::as_i64).unwrap_or(0),
+                host.get("version").and_then(Value::as_str).map(|version| format!("\tOrc {}", safe(version))).unwrap_or_default()
             )
         })
         .collect();

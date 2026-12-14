@@ -22,7 +22,7 @@ const HOST_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/
 /** What a host shows of itself: the rows its `terminal.list`, `agent.list`, `brief.list` and `repo.list` give. */
 export type HostRows = { terminals: any[]; agents: any[]; briefs: any[]; repos: any[] }
 /** Another host's last known state, and whether it is reachable now. */
-export type HostRecord = HostRows & { name: string; role: 'primary' | 'member'; online: boolean; lastSeenAt: number | null }
+export type HostRecord = HostRows & { name: string; role: 'primary' | 'member'; online: boolean; lastSeenAt: number | null; version?: string }
 type Config = { name: string; primary?: { name: string | null; link: string } }
 type Queued = { id: string; host: string; method: string; params: Record<string, any>; queuedAt: number }
 /** A notification a session asked for (`orc notify`), shared with the group. */
@@ -36,6 +36,10 @@ export type GroupOptions = {
   profile: string
   devices: Devices
   publicKeyB64: string
+  /** This runtime's version, which the other hosts are told. */
+  version: string
+  /** Ends a revoked grant's connections. */
+  disconnect: (deviceId: string) => void
   /** Runs a request on this runtime alone, never forwarding it; `origin` names the host that asked, when another did. */
   local: (method: string, params: Record<string, any>, origin?: string) => Promise<any>
   /** This runtime's own rows. */
@@ -72,7 +76,8 @@ export class Group extends EventEmitter {
   private stopped = false
   // A member's connection to its primary.
   private client: PeerClient | null = null
-  private connecting = false
+  /** The link a member is connecting with now. */
+  private connecting: string | null = null
   private backoff = RECONNECT_MIN_MS
   private reconnectTimer: NodeJS.Timeout | null = null
   private linkError: string | null = null
@@ -174,18 +179,19 @@ export class Group extends EventEmitter {
   list(): Record<string, unknown> {
     return {
       name: this.name,
+      version: this.options.version,
       role: this.role,
       primary: this.config.primary ? this.config.primary.name : this.active ? this.name : null,
       connected: this.config.primary ? Boolean(this.client && !this.client.closed) : null,
       error: this.linkError,
       hosts: [
         ...[...this.records.values()].map((record) => ({
-          name: record.name, role: record.role, online: record.online, lastSeenAt: record.lastSeenAt,
+          name: record.name, role: record.role, online: record.online, lastSeenAt: record.lastSeenAt, version: record.version ?? null,
           sessions: record.terminals.length, agents: record.agents.length
         })),
         // Invited, but not connected yet.
         ...this.invited().filter((name) => !this.records.has(name))
-          .map((name) => ({ name, role: 'member', online: false, lastSeenAt: null, sessions: 0, agents: 0 }))
+          .map((name) => ({ name, role: 'member', online: false, lastSeenAt: null, version: null, sessions: 0, agents: 0 }))
       ],
       queued: this.outbox.map((entry) => ({ id: entry.id, host: entry.host, method: entry.method, target: target(entry.params), queuedAt: entry.queuedAt })),
       failures: this.failures
@@ -208,6 +214,29 @@ export class Group extends EventEmitter {
       link: pairingLink({ endpoint, deviceToken: device.token, publicKeyB64: this.options.publicKeyB64, scope: 'runtime', pairedDeviceId: device.deviceId }),
       name, primary: this.name
     }
+  }
+
+  /**
+   * Takes a host out of the group: revokes its grant, ends its connection and forgets its sessions and what waits for
+   * it. Only a primary removes hosts; the host's own runtime and sessions are left as they are.
+   */
+  async remove(name: string): Promise<Record<string, unknown>> {
+    if (this.config.primary) throw new RpcError('forbidden', `${this.name} is a member of a group; remove hosts on its primary`)
+    const grants = this.options.devices.all().filter((device) => deviceKind(device) === 'host' && device.name === name)
+    if (!grants.length && !this.records.has(name)) throw new RpcError('not_found', `there is no host ${name} in this group`)
+    for (const device of grants) {
+      await this.options.devices.revoke(device.deviceId)
+      this.options.disconnect(device.deviceId)
+    }
+    this.members.get(name)?.end()
+    this.members.delete(name)
+    this.records.delete(name)
+    this.outbox = this.outbox.filter((entry) => entry.host !== name)
+    await this.saveOutbox()
+    this.options.log(`removed host ${name} from the group`)
+    this.broadcast()
+    this.changed()
+    return this.list()
   }
 
   /** Names this runtime in its group. A member keeps the name its primary gave it. */
@@ -233,6 +262,10 @@ export class Group extends EventEmitter {
     this.client?.close()
     this.config = { name, primary: { name: null, link } }
     this.records.clear()
+    this.linkError = null
+    this.backoff = RECONNECT_MIN_MS
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
+    this.reconnectTimer = null
     await writeJsonFile(this.configPath, this.config)
     this.startPublishing()
     await this.connect()
@@ -346,7 +379,8 @@ export class Group extends EventEmitter {
       this.changed()
     })
     const previous = this.records.get(name)
-    this.records.set(name, { ...EMPTY_ROWS, ...previous, name, role: 'member', online: true, lastSeenAt: Date.now() })
+    const version = typeof params.version === 'string' && params.version ? params.version : previous?.version
+    this.records.set(name, { ...EMPTY_ROWS, ...previous, name, role: 'member', online: true, lastSeenAt: Date.now(), version })
     this.options.log(`host ${name} connected`)
     emit({ type: 'hello', name: this.name, member: name, protocol: GROUP_PROTOCOL })
     emit({ type: 'state', hosts: this.statesFor(name) })
@@ -366,7 +400,7 @@ export class Group extends EventEmitter {
     const name = this.memberName(context)
     const rows = params.rows ?? {}
     this.records.set(name, {
-      name, role: 'member', online: this.members.has(name), lastSeenAt: Date.now(),
+      name, role: 'member', online: this.members.has(name), lastSeenAt: Date.now(), version: this.records.get(name)?.version,
       terminals: list(rows.terminals), agents: list(rows.agents), briefs: list(rows.briefs), repos: list(rows.repos)
     })
     this.broadcast(name)
@@ -419,7 +453,7 @@ export class Group extends EventEmitter {
 
   /** What a member is told of the group: the primary itself and every other member. */
   private statesFor(member: string): HostRecord[] {
-    const self: HostRecord = { ...this.own, name: this.name, role: 'primary', online: true, lastSeenAt: Date.now() }
+    const self: HostRecord = { ...this.own, name: this.name, role: 'primary', online: true, lastSeenAt: Date.now(), version: this.options.version }
     return [self, ...[...this.records.values()].filter((record) => record.name !== member)]
   }
 
@@ -433,10 +467,17 @@ export class Group extends EventEmitter {
 
   private async connect(): Promise<void> {
     const primary = this.config.primary
-    if (this.stopped || !primary || this.connecting || (this.client && !this.client.closed)) return
-    this.connecting = true
+    if (this.stopped || !primary || this.connecting === primary.link || (this.client && !this.client.closed)) return
+    const link = primary.link
+    this.connecting = link
+    // A try at a link this runtime has since replaced by joining again comes to nothing.
+    const replaced = () => this.config.primary?.link !== link
     try {
-      const client = await PeerClient.connect(parsePairingLink(primary.link))
+      const client = await PeerClient.connect(parsePairingLink(link))
+      if (replaced()) {
+        client.close()
+        return
+      }
       this.client = client
       client.onClose(() => {
         if (this.client === client) this.client = null
@@ -444,12 +485,13 @@ export class Group extends EventEmitter {
         this.changed()
         this.scheduleReconnect()
       })
-      client.subscribe('host.link', { name: this.name, protocol: GROUP_PROTOCOL, since: this.noteCursor }, (event) => this.onLinkEvent(client, event))
+      client.subscribe('host.link', { name: this.name, protocol: GROUP_PROTOCOL, since: this.noteCursor, version: this.options.version }, (event) => this.onLinkEvent(client, event))
     } catch (error) {
+      if (replaced()) return
       this.linkError = `cannot reach the primary: ${(error as Error).message}`
       this.scheduleReconnect()
     } finally {
-      this.connecting = false
+      if (this.connecting === link) this.connecting = null
     }
   }
 

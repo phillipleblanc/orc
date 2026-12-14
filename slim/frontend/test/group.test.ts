@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
+import { createServer, type AddressInfo } from 'node:net'
 import { test } from 'node:test'
-import { destroyProfile, Frontend, makeProfile, until } from './harness.ts'
+import { pairingLink } from '../src/devices.ts'
+import { destroyProfile, Frontend, makeProfile, sleep, until } from './harness.ts'
 import { connectWithGrant, parsePairingLink, RuntimeClient } from './runtime-client.ts'
 
 type Rpc = (method: string, params?: Record<string, unknown>) => Promise<any>
@@ -140,4 +142,56 @@ test('a primary refuses a host on another version of the group protocol, and a c
   const notHost = await link(computer, 1)
   assert.deepEqual([notHost.ok, notHost.error.code], [false, 'forbidden'])
   await assert.rejects(rpc('host.invite', { name: 'bad name!', address: '127.0.0.1' }), { code: 'invalid_argument' })
+})
+
+test('hosts tell the group their versions and what their agents have, and a primary removes a host', async (t) => {
+  const profiles = await Promise.all([makeProfile(), makeProfile()])
+  t.after(() => Promise.all(profiles.map(destroyProfile)))
+  const primary = await Frontend.start(profiles[0])
+  const laptop = await Frontend.start(profiles[1])
+  t.after(() => Promise.all([primary, laptop].map((frontend) => frontend.kill('SIGKILL'))))
+  const P: Rpc = primary.rpc.bind(primary), L: Rpc = laptop.rpc.bind(laptop)
+  const home = (await P('host.list')).name
+  const version = (await P('status.get')).appVersion
+  const { link } = await P('host.invite', { name: 'laptop', address: '127.0.0.1' })
+  await L('host.join', { link, name: 'laptop' })
+  const seen = await until(async () => (await P('host.list')).hosts.find((host: any) => host.name === 'laptop' && host.online), 15_000, 'the laptop joining')
+  assert.equal(seen.version, version)
+  assert.equal((await until(async () => (await L('host.list')).hosts.find((host: any) => host.name === home && host.version), 15_000, 'the laptop learning the primary\'s version')).version, version)
+
+  // What agents need on a host, asked of that host or of another.
+  const names = ['Claude', 'Codex', 'Pi', 'Agy', 'GitHub CLI', 'Commit signing']
+  const here = await L('host.readiness')
+  assert.deepEqual([here.host, here.items.map((item: any) => item.name)], ['laptop', names])
+  const there = await L('host.readiness', { host: home })
+  assert.deepEqual([there.host, there.items.map((item: any) => item.name)], [home, names])
+  for (const item of there.items) assert.equal(typeof item.installed, 'boolean')
+
+  // Only the primary removes hosts; the removed host is cut off and forgotten, and its grant no longer works.
+  await assert.rejects(L('host.remove', { name: home }), { code: 'forbidden' })
+  await assert.rejects(P('host.remove', { name: 'nowhere' }), { code: 'not_found' })
+  const after = await P('host.remove', { name: 'laptop' })
+  assert.deepEqual(after.hosts, [])
+  assert.equal((await P('slim.pairing.list')).devices.some((device: any) => device.name === 'laptop'), false)
+  await until(async () => (await L('host.list')).connected === false ? true : null, 15_000, 'the laptop cut off')
+  await sleep(2500)
+  assert.deepEqual((await P('host.list')).hosts, [], 'the removed host does not reconnect')
+})
+
+test('a host that joins again while it still tries the link before answers for the new link', async (t) => {
+  const silent = createServer(() => {})
+  await new Promise<void>((resolve) => silent.listen(0, '127.0.0.1', resolve))
+  t.after(() => silent.close())
+  const profiles = await Promise.all([makeProfile(), makeProfile()])
+  t.after(() => Promise.all(profiles.map(destroyProfile)))
+  const [primary, laptop] = await Promise.all(profiles.map((profile) => Frontend.start(profile)))
+  t.after(() => Promise.all([primary, laptop].map((frontend) => frontend.kill('SIGKILL'))))
+  const { link } = await primary.rpc('host.invite', { name: 'laptop', address: '127.0.0.1' })
+  // A primary that accepts connections and never answers, as one behind a firewall can.
+  const unanswered = pairingLink({ ...parsePairingLink(link), endpoint: `ws://127.0.0.1:${(silent.address() as AddressInfo).port}`, scope: 'runtime' })
+  await assert.rejects(laptop.rpc('host.join', { link: unanswered, name: 'laptop' }), { code: 'refused' })
+  // Its next try at that link starts a second later and waits for an answer.
+  await sleep(1500)
+  const joined = await laptop.rpc('host.join', { link, name: 'laptop' })
+  assert.deepEqual([joined.connected, joined.error, joined.primary], [true, null, (await primary.rpc('host.list')).name])
 })

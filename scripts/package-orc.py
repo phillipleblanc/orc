@@ -21,7 +21,8 @@ RUNTIME = Path("Contents/Resources/Runtime")
 EXECUTABLES = [Path("Contents/MacOS/Orc"), Path("Contents/Resources/orc"),
                Path("Contents/Helpers/Orc Runtime.helper/Contents/MacOS/Orc Runtime"),
                RUNTIME / "orc-runtime", RUNTIME / "node", RUNTIME / "orc-holder", RUNTIME / "orc-linux"]
-FILES = [RUNTIME / "frontend/src/main.ts", RUNTIME / "frontend/node_modules/@xterm/headless/package.json"]
+FILES = [RUNTIME / "frontend/src/main.ts", RUNTIME / "frontend/node_modules/@xterm/headless/package.json",
+         Path("Contents/Resources/Linux/orc-runtime-linux-x64.tar.gz"), Path("Contents/Resources/Linux/orc-runtime-linux-arm64.tar.gz")]
 
 
 class PackageError(Exception):

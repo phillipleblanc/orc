@@ -1,9 +1,10 @@
 # Plan: remote hosts
 
-Status: phases 1 to 3 are in: the runtime on Linux (`scripts/build-linux-runtime.sh`, see
-[development](../development.md#linux-runtime)), installed by hand on the primary; the group, with listing,
-forwarding, queued messages, attaching and creating across hosts; and `orc exec` with each host's policy for the
-others (see [slim/README.md](../../slim/README.md#hosts)). Phase 4, enrolling hosts over SSH, is next.
+Status: phases 1 to 4 are in: the runtime on Linux (`scripts/build-linux-runtime.sh`, see
+[development](../development.md#linux-runtime)); the group, with listing, forwarding, queued messages, attaching
+and creating across hosts; `orc exec` with each host's policy for the others (see
+[slim/README.md](../../slim/README.md#hosts)); and `orc host add`, `update`, `remove` and `check` with the
+Devices sheet's Hosts (see [the CLI](../cli.md#hosts)). Phase 5, Orc.app across hosts, is next.
 
 Agents keep working on another machine while this Mac is asleep, offline or travelling. Several Orc runtimes join one
 group. One of them, the **primary**, is a machine that stays on (a Linux box at home); every other runtime, this Mac

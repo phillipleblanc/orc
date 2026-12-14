@@ -472,6 +472,11 @@ const HELP: &str = "orc — sessions for agents and shells that keep running in 
 
 orc list [--json]                         List sessions, every host's in a group
 orc host [list] [--json]                  This runtime's group: its hosts and whether each is reachable
+orc host add NAME [--primary] [--ssh DEST] [--address ADDRESS] [--port PORT] [--open-port]
+                                          Install Orc's runtime on a Linux host over SSH and add it to the group
+orc host update [NAME]                    Install this Orc's runtime on a host, or on every other host
+orc host remove NAME [--keep-installed]   Take a host out of the group, and its runtime off it
+orc host check [NAME] [--sign-in TOOL]    What agents there have: each agent, gh and commit signing
 orc host invite NAME --address ADDRESS    On the primary, a link for a new host that reaches it at ADDRESS
 orc host join [LINK] --name NAME          Join the group whose primary issued LINK, as NAME
 orc host name NAME                        Name this host in its group (a primary, or a host not in one)

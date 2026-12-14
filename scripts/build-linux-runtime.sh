@@ -3,15 +3,24 @@
 # Node.js, the frontend and its production dependencies, a static orc-holder, the launcher, orc for agents and
 # the systemd user unit. The holder is cross-compiled with a swift.org toolchain and its static Linux SDK
 # (ORC_LINUX_SWIFT names that toolchain's swift; Xcode's cannot use the SDK), and orc with Rust's musl
-# targets (rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl).
+# targets (rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl). --offline builds from the caches
+# an online build left.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+npm_flags=()
+cargo_flags=(--locked)
+if [[ "${1:-}" == --offline ]]; then
+  npm_flags+=(--offline)
+  cargo_flags+=(--offline)
+elif [[ $# -gt 0 ]]; then
+  echo 'Usage: bash scripts/build-linux-runtime.sh [--offline]' >&2; exit 1
+fi
 SWIFT="${ORC_LINUX_SWIFT:-$HOME/Library/Developer/Toolchains/swift-6.4.3-RELEASE.xctoolchain/usr/bin/swift}"
 [[ -x "$SWIFT" ]] && "$SWIFT" sdk list 2>/dev/null | grep -q static-linux || {
   echo "Building for Linux needs a swift.org toolchain with its static Linux SDK; set ORC_LINUX_SWIFT to its swift." >&2; exit 1;
 }
 mkdir -p .build/deps dist
-npm --prefix slim/frontend ci --no-audit --no-fund
+npm --prefix slim/frontend ci --no-audit --no-fund "${npm_flags[@]}"
 node slim/frontend/scripts/build-chat-vendor.mjs
 node slim/frontend/scripts/build-phone.mjs
 
@@ -36,7 +45,7 @@ if not (target / 'bin/node').exists():
 PY
   "$SWIFT" build -c release --package-path slim/holder --scratch-path slim/holder/.build/linux \
     --swift-sdk "$swift_arch-swift-linux-musl" -Xswiftc -gnone -Xlinker --strip-all
-  (cd cli && cargo build --release --locked --target "$swift_arch-unknown-linux-musl")
+  (cd cli && cargo build --release "${cargo_flags[@]}" --target "$swift_arch-unknown-linux-musl")
   stage="$(mktemp -d "$(pwd)/.build/linux-runtime.XXXXXX")"
   runtime="$stage/runtime"
   mkdir -p "$runtime/frontend" "$runtime/licenses"
@@ -51,7 +60,7 @@ PY
   rsync -a slim/frontend/src/ "$runtime/frontend/src/"
   rsync -a slim/frontend/build/ "$runtime/frontend/build/"
   # The frontend's dependencies are plain JavaScript, so the Mac's install serves Linux as well.
-  npm --prefix "$runtime/frontend" ci --omit=dev --no-audit --no-fund
+  npm --prefix "$runtime/frontend" ci --omit=dev --no-audit --no-fund "${npm_flags[@]}"
   # No macOS metadata: GNU tar on the host would warn about it.
   COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs -C "$stage" -czf "dist/orc-runtime-linux-$node_arch.tar.gz" runtime
   rm -rf "$stage"

@@ -425,10 +425,13 @@ member only over that connection.
   socket, keeps the link in `group.json` and connects. A primary does not join another group, and a member
   does not invite. A runtime's name in the group is its host name until `host.rename` (`name`) changes it;
   a member keeps the name its primary gave it. `host.list` returns this runtime's `name`, `role` (`primary`, `member` or `alone`), its
-  primary, whether a member is `connected` and why not (`error`), each other host with `online`,
-  `lastSeenAt` and its session count (including hosts invited that have not joined), the messages waiting
-  (`queued`) and the last 20 that could not be delivered (`failures`).
-- **The connection:** a member streams `host.link` (`name`, `protocol`). The primary answers `hello` with its
+  primary, whether a member is `connected` and why not (`error`), its `version`, each other host with `online`,
+  `lastSeenAt`, `version` and its session count (including hosts invited that have not joined), the messages
+  waiting (`queued`) and the last 20 that could not be delivered (`failures`). A runtime's version is Orc's
+  with a digest of its source (`version.ts`), so runtimes from the same Orc report the same one.
+- **Removing:** `host.remove` (`name`), on the primary, revokes the host's grants, disconnects it and forgets
+  it and what was waiting for it; a member refuses it with `forbidden`.
+- **The connection:** a member streams `host.link` (`name`, `protocol`, `version`). The primary answers `hello` with its
   name, then sends `state` (every other host's rows, with `online` and `lastSeenAt`) whenever the group changes,
   and `request` (`id`, `method`, `params`, `origin`) for requests forwarded to the member, which answers each with
   `host.reply`. `origin` names the host that asked: the primary itself, or the member whose `host.forward` it
@@ -479,6 +482,18 @@ member only over that connection.
   `exec.configure` (`host`, `policy`) sets a policy; it and `exec.approve` refuse requests from other hosts.
   `exec.settings` returns each host's `policy`, the `approvals` waiting and the last 200 requests
   (`host-commands-log.json`), newest first, each with `from`, `session`, `summary`, `cwd` and `result`.
+- **Readiness** (`readiness.ts`): `host.readiness` (`host`) returns a host's name and `items`, one for each of
+  Claude, Codex, Pi, Agy and the GitHub CLI and one for commit signing, each with `command`, `installed`,
+  `signedIn` (null when Orc cannot tell), `detail`, `fix` and `signIn`, the command that signs in, in the
+  host's login environment.
+- **Enrolling** (`cli/src/enroll.rs`): `orc host add`, `update` and `remove` run on the Mac and reach a Linux
+  host with the user's `ssh`, over one multiplexed connection. They upload the runtime for its architecture
+  from `Orc.app/Contents/Resources/Linux` (or `ORC_LINUX_RUNTIMES`), check its SHA-256 there, unpack it into
+  `~/.local/share/orc/runtime` (the one before it in `runtime.prev`), install `orc-runtime.service` with the
+  port, enable lingering, and start it, restoring the previous runtime when the new one does not answer.
+  The new host joins with an invitation from the primary, issued on the primary's own socket (over SSH when
+  the Mac is a member). SSH destinations other than the host's name are kept in `ssh-hosts.json` in Orc's
+  config folder.
 
 ## Rex
 

@@ -2,17 +2,17 @@
 
 ## Build and install
 
-Requires Apple Silicon, macOS 14+, Python 3.12+, npm, Rust (rustup) with the `aarch64-unknown-linux-musl` target, and Xcode with the macOS SDK. Install the Metal component and the Rust target if necessary:
+Requires Apple Silicon, macOS 14+, Python 3.12+, npm, Rust (rustup) with the `aarch64-unknown-linux-musl` and `x86_64-unknown-linux-musl` targets, Xcode with the macOS SDK, and the swift.org toolchain described under [Linux runtime](#linux-runtime). Install the Metal component and the Rust targets if necessary:
 
 ```sh
 xcodebuild -downloadComponent MetalToolchain
-rustup target add aarch64-unknown-linux-musl
+rustup target add aarch64-unknown-linux-musl x86_64-unknown-linux-musl
 bash scripts/build.sh
 bash scripts/install.sh
 open /Applications/Orc.app
 ```
 
-Build downloads checksum-pinned Zig 0.15.2, Ghostty 1.3.1, libsodium 1.0.22, and Node.js 24.21.0 into `.build/deps`, and installs the locked Markdown renderer dependencies in `WebMarkdown`. It builds libghostty, the session holder, and `orc` for the Mac and for Linux sandbox machines, bundles the runtime (Node.js, the frontend with its production dependencies, and the holder), and signs `dist/Orc.app` ad hoc. Installation verifies and atomically replaces the bundle at `/Applications/Orc.app`, links `~/.local/bin/orc`, and restarts the runtime frontend so the new version serves the existing sessions; sessions keep running. Reopen Orc to load the updated interface. Pi extensions are included in the app. Homebrew libraries and a system Node.js are not required at runtime.
+Build downloads checksum-pinned Zig 0.15.2, Ghostty 1.3.1, libsodium 1.0.22, and Node.js 24.21.0 into `.build/deps`, and installs the locked Markdown renderer dependencies in `WebMarkdown`. It builds libghostty, the session holder, and `orc` for the Mac and for Linux sandbox machines, bundles the runtime (Node.js, the frontend with its production dependencies, and the holder) and the runtime for Linux hosts, and signs `dist/Orc.app` ad hoc. Installation verifies and atomically replaces the bundle at `/Applications/Orc.app`, links `~/.local/bin/orc`, and restarts the runtime frontend so the new version serves the existing sessions; sessions keep running. Reopen Orc to load the updated interface. Pi extensions are included in the app. Homebrew libraries and a system Node.js are not required at runtime.
 
 Use `bash scripts/build.sh --offline` with prepared native dependencies and npm cache. `bash scripts/install.sh --offline` installs an existing bundle without building or downloading. `ORC_INSTALL_ROOT` selects an alternate installation root for testing, placing the app in `$ORC_INSTALL_ROOT/Applications` and user files under that same root. This development signing configuration is not a notarized public distribution.
 
@@ -27,7 +27,7 @@ The Ghostty build creates a private SDK overlay to normalize arm64e TBD entries 
 
 ### Linux runtime
 
-`bash scripts/build-linux-runtime.sh` builds the runtime for Linux hosts as `dist/orc-runtime-linux-x64.tar.gz` and `dist/orc-runtime-linux-arm64.tar.gz`: checksum-pinned Node.js 24.21.0 for Linux, the frontend with its production dependencies, a statically linked `orc-holder`, the `orc-runtime` launcher, a statically linked `orc`, and `orc-runtime.service`. `orc` is built with Rust's `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` targets (`rustup target add`). The holder is cross-compiled with a swift.org toolchain and its static Linux SDK, which Xcode's toolchain cannot use. Install both for your user only; neither goes on your `PATH`, so Xcode builds are unaffected:
+`bash scripts/build-linux-runtime.sh` (part of `scripts/build.sh`, which puts the results in `Orc.app/Contents/Resources/Linux` for `orc host add`) builds the runtime for Linux hosts as `dist/orc-runtime-linux-x64.tar.gz` and `dist/orc-runtime-linux-arm64.tar.gz`: checksum-pinned Node.js 24.21.0 for Linux, the frontend with its production dependencies, a statically linked `orc-holder`, the `orc-runtime` launcher, a statically linked `orc`, and `orc-runtime.service`. `orc` is built with Rust's `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` targets (`rustup target add`). The holder is cross-compiled with a swift.org toolchain and its static Linux SDK, which Xcode's toolchain cannot use. Install both for your user only; neither goes on your `PATH`, so Xcode builds are unaffected:
 
 ```sh
 curl -fLO https://download.swift.org/swift-6.4.3-release/xcode/swift-6.4.3-RELEASE/swift-6.4.3-RELEASE-osx.pkg
@@ -37,7 +37,7 @@ installer -pkg swift-6.4.3-RELEASE-osx.pkg -target CurrentUserHomeDirectory
   --checksum 529e6982974de78793c8348c1459105a772f54b464a51edf074e5b9c4bfe7c73
 ```
 
-`ORC_LINUX_SWIFT` names another toolchain's `swift`. To run the runtime on a host by hand, as its user:
+`ORC_LINUX_SWIFT` names another toolchain's `swift`. `orc host add` installs the runtime on a host (see [the CLI](cli.md#hosts)); a development `orc` finds the tarballs with `ORC_LINUX_RUNTIMES=$PWD/dist`. To install it by hand instead, as the host's user:
 
 ```sh
 mkdir -p ~/.local/share/orc ~/.config/systemd/user ~/.local/bin

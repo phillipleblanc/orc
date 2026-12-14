@@ -29,6 +29,8 @@ swift build -c release --package-path slim/holder
 ORC_LINUX_TARGET="$(uname -m | sed 's/arm64/aarch64/')-unknown-linux-musl"
 # From cli/, whose .cargo/config.toml links the Linux targets with rust-lld.
 (cd cli && cargo build --release "${ORC_CARGO_FLAGS[@]}" && cargo build --release "${ORC_CARGO_FLAGS[@]}" --target "$ORC_LINUX_TARGET")
+# The runtime for Linux hosts, which `orc host add` installs (see build-linux-runtime.sh for what it needs).
+bash scripts/build-linux-runtime.sh "${ORC_BOOTSTRAP_FLAGS[@]}"
 ORC_BIN="$(swift build -c release --show-bin-path)"
 ORC_HOLDER_BIN="$(swift build -c release --package-path slim/holder --show-bin-path)"
 ORC_PACKAGE_DIR="$(mktemp -d "$(pwd)/.build/orc-package.XXXXXX")"
@@ -50,6 +52,8 @@ cp .build/deps/ghostty-1.3.1/LICENSE "$ORC_APP/Contents/Resources/licenses/Ghost
 cp .build/deps/libsodium-1.0.22/LICENSE "$ORC_APP/Contents/Resources/licenses/libsodium.txt"
 cp .build/deps/node-v24.21.0/LICENSE "$ORC_APP/Contents/Resources/licenses/Node.js.txt"
 rsync -a .build/deps/ghostty-1.3.1/zig-out/share/ghostty/ "$ORC_APP/Contents/Resources/ghostty/"
+mkdir -p "$ORC_APP/Contents/Resources/Linux"
+cp dist/orc-runtime-linux-x64.tar.gz dist/orc-runtime-linux-arm64.tar.gz "$ORC_APP/Contents/Resources/Linux/"
 # The runtime: Node.js, the frontend with its production dependencies, the holder and a launcher.
 ORC_RUNTIME="$ORC_APP/Contents/Resources/Runtime"
 mkdir -p "$ORC_RUNTIME/frontend"
