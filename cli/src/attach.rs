@@ -70,6 +70,8 @@ struct Attach<'a> {
     failure: Option<OrcError>,
     exit_reason: AttachExit,
     connected_once: bool,
+    /// Reconnects since the screen last arrived.
+    attempts: u64,
     ready: bool,
     decoder: InputDecoder,
     shortcuts: AttachInput,
@@ -122,6 +124,7 @@ pub fn run(terminal: &Session, relay: Option<&str>, options: Options) -> Result<
         failure: None,
         exit_reason: AttachExit::Detached,
         connected_once: false,
+        attempts: 0,
         ready: false,
         decoder: InputDecoder::default(),
         shortcuts: AttachInput::new(options.session_switching),
@@ -163,7 +166,7 @@ impl Attach<'_> {
         term::output("\x1b[?1049l\x1b[2J\x1b[H");
         let switching = if self.session_switching { "Ctrl-' switches sessions; " } else { "" };
         self.note(&format!("Attaching to {}. {switching}Ctrl-] detaches. Sessions stay running.", self.terminal.name));
-        let mut attempts = 0u64;
+        let mut waiting_for_host = false;
         while !self.stopping && !self.ended {
             self.reset();
             self.start_connecting();
@@ -172,15 +175,33 @@ impl Attach<'_> {
                 self.handle(event);
             }
             self.close_connection();
+            // What the closed connection still sends, such as the end of its stream, is not about the session.
+            self.generation += 1;
             if self.stopping || self.ended {
                 break;
             }
-            if !(self.reconnect && self.connected_once && attempts < 5) {
-                return Err(self.failure.take().unwrap_or_else(|| OrcError::new("The runtime disconnected.")));
-            }
-            attempts += 1;
-            self.note(&format!("Connection lost. Reconnecting ({attempts}/5); input is paused."));
-            let resume = Instant::now() + Duration::from_secs((attempts * 2).min(8));
+            // Another host of the group is offline while this computer sleeps or the host restarts, so it is waited
+            // for, however long that takes.
+            let offline = self.relay.clone().filter(|_| self.failure.as_ref().and_then(|f| f.code.as_deref()) == Some("offline"));
+            let delay = match offline {
+                Some(host) if self.reconnect => {
+                    if !waiting_for_host {
+                        self.note(&format!("{host} is offline. Reconnecting when it is back; input is paused."));
+                        waiting_for_host = true;
+                    }
+                    3
+                }
+                _ => {
+                    if !(self.reconnect && self.connected_once && self.attempts < 5) {
+                        return Err(self.failure.take().unwrap_or_else(|| OrcError::new("The runtime disconnected.")));
+                    }
+                    waiting_for_host = false;
+                    self.attempts += 1;
+                    self.note(&format!("Connection lost. Reconnecting ({}/5); input is paused.", self.attempts));
+                    (self.attempts * 2).min(8)
+                }
+            };
+            let resume = Instant::now() + Duration::from_secs(delay);
             while !self.stopping && Instant::now() < resume {
                 let event = self.next(receiver, Some(resume));
                 self.handle(event);
@@ -556,6 +577,7 @@ impl Attach<'_> {
                 term::output("\x1b[?2026l");
                 self.collecting_snapshot = false;
                 self.ready = true;
+                self.attempts = 0;
                 self.snapshot_deadline = None;
                 let attaching = !self.reported_attach;
                 self.reported_attach = true;
@@ -575,11 +597,15 @@ impl Attach<'_> {
             }
             opcode::RESIZED | opcode::METADATA => {}
             opcode::ERROR => {
-                let reason = serde_json::from_slice::<Value>(&frame.payload).ok().and_then(|error| error.get("message").and_then(Value::as_str).map(str::to_string));
-                return Err(OrcError::new(match reason {
-                    Some(reason) => format!("The runtime reported a terminal stream error: {reason}."),
-                    None => "The runtime reported a terminal stream error.".into(),
-                }));
+                let error = serde_json::from_slice::<Value>(&frame.payload).unwrap_or(Value::Null);
+                let text = |key: &str| error.get(key).and_then(Value::as_str).map(str::to_string);
+                return Err(OrcError {
+                    message: match text("message") {
+                        Some(reason) => format!("The runtime reported a terminal stream error: {reason}."),
+                        None => "The runtime reported a terminal stream error.".into(),
+                    },
+                    code: text("code"),
+                });
             }
             opcode::INPUT_REFUSED => self.note("The runtime refused terminal input."),
             opcode::PROGRAM_STATUS => {
