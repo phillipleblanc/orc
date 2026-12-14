@@ -2,7 +2,7 @@
 
 A native Windows client for an Orc runtime running on another machine, such as your Mac on the same network. It
 speaks the runtime's WebSocket protocol directly: Orca E2EE v1, JSON RPC, and `terminal.multiplex` attach, following
-`Sources/OrcKit/Wire.swift` and `TerminalAttach.swift`. Sessions keep running on the host; Windows only views and
+`cli/src/ws.rs` and `cli/src/attach.rs`. Sessions keep running on the host; Windows only views and
 drives them.
 
 | Path | What |

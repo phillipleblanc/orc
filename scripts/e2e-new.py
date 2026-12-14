@@ -15,7 +15,7 @@ import time
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
-CLI = str(Path(os.environ.get('ORC_TEST_CLI', ROOT / '.build/debug/orc')).resolve())
+CLI = str(Path(os.environ.get('ORC_TEST_CLI', ROOT / 'cli/target/debug/orc')).resolve())
 assert os.environ.get('ORC_RUNTIME_DIR'), 'Use an isolated runtime profile'
 PROFILE = Path(os.environ['ORC_RUNTIME_DIR']).resolve()
 assert PROFILE != Path.home() / '.config/orc/runtime', 'Refusing the daily runtime profile'

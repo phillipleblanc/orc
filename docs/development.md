@@ -2,32 +2,32 @@
 
 ## Build and install
 
-Requires Apple Silicon, macOS 14+, Python 3.12+, npm, and Xcode with the macOS SDK. Install the Metal component if necessary:
+Requires Apple Silicon, macOS 14+, Python 3.12+, npm, Rust (rustup) with the `aarch64-unknown-linux-musl` target, and Xcode with the macOS SDK. Install the Metal component and the Rust target if necessary:
 
 ```sh
 xcodebuild -downloadComponent MetalToolchain
+rustup target add aarch64-unknown-linux-musl
 bash scripts/build.sh
 bash scripts/install.sh
 open /Applications/Orc.app
 ```
 
-Build downloads checksum-pinned Zig 0.15.2, Ghostty 1.3.1, libsodium 1.0.22, and Node.js 24.21.0 into `.build/deps`, and installs the locked Markdown renderer dependencies in `WebMarkdown`. It builds libghostty and the session holder, bundles the runtime (Node.js, the frontend with its production dependencies, and the holder), and signs `dist/Orc.app` ad hoc. Installation verifies and atomically replaces the bundle at `/Applications/Orc.app`, links `~/.local/bin/orc`, and restarts the runtime frontend so the new version serves the existing sessions; sessions keep running. Reopen Orc to load the updated interface. Pi extensions are included in the app. Homebrew libraries and a system Node.js are not required at runtime.
+Build downloads checksum-pinned Zig 0.15.2, Ghostty 1.3.1, libsodium 1.0.22, and Node.js 24.21.0 into `.build/deps`, and installs the locked Markdown renderer dependencies in `WebMarkdown`. It builds libghostty, the session holder, and `orc` for the Mac and for Linux sandbox machines, bundles the runtime (Node.js, the frontend with its production dependencies, and the holder), and signs `dist/Orc.app` ad hoc. Installation verifies and atomically replaces the bundle at `/Applications/Orc.app`, links `~/.local/bin/orc`, and restarts the runtime frontend so the new version serves the existing sessions; sessions keep running. Reopen Orc to load the updated interface. Pi extensions are included in the app. Homebrew libraries and a system Node.js are not required at runtime.
 
 Use `bash scripts/build.sh --offline` with prepared native dependencies and npm cache. `bash scripts/install.sh --offline` installs an existing bundle without building or downloading. `ORC_INSTALL_ROOT` selects an alternate installation root for testing, placing the app in `$ORC_INSTALL_ROOT/Applications` and user files under that same root. This development signing configuration is not a notarized public distribution.
 
-For CLI-only development:
+The `orc` command is a Rust crate in `cli/`, built for macOS and Linux:
 
 ```sh
-bash scripts/bootstrap-sodium.sh
-ORC_CLI_ONLY=1 swift build --product orc
-ORC_CLI_ONLY=1 swift test
+cargo build --manifest-path cli/Cargo.toml
+cargo test --manifest-path cli/Cargo.toml
 ```
 
 The Ghostty build creates a private SDK overlay to normalize arm64e TBD entries for Zig 0.15 and repacks Zig archive members before Apple's `libtool` indexes them. It leaves Xcode's SDK untouched. Builds produce an arm64 application for this Mac; release signing/notarization and Intel builds are separate distribution work.
 
 ### Linux runtime
 
-`bash scripts/build-linux-runtime.sh` builds the runtime for Linux hosts as `dist/orc-runtime-linux-x64.tar.gz` and `dist/orc-runtime-linux-arm64.tar.gz`: checksum-pinned Node.js 24.21.0 for Linux, the frontend with its production dependencies, a statically linked `orc-holder`, the `orc-runtime` launcher, `orc` for agents (Python 3, which the host must have), and `orc-runtime.service`. The holder is cross-compiled with a swift.org toolchain and its static Linux SDK, which Xcode's toolchain cannot use. Install both for your user only; neither goes on your `PATH`, so Xcode builds are unaffected:
+`bash scripts/build-linux-runtime.sh` builds the runtime for Linux hosts as `dist/orc-runtime-linux-x64.tar.gz` and `dist/orc-runtime-linux-arm64.tar.gz`: checksum-pinned Node.js 24.21.0 for Linux, the frontend with its production dependencies, a statically linked `orc-holder`, the `orc-runtime` launcher, a statically linked `orc`, and `orc-runtime.service`. `orc` is built with Rust's `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` targets (`rustup target add`). The holder is cross-compiled with a swift.org toolchain and its static Linux SDK, which Xcode's toolchain cannot use. Install both for your user only; neither goes on your `PATH`, so Xcode builds are unaffected:
 
 ```sh
 curl -fLO https://download.swift.org/swift-6.4.3-release/xcode/swift-6.4.3-RELEASE/swift-6.4.3-RELEASE-osx.pkg
@@ -61,7 +61,7 @@ The app icon's source is `Resources/AppIcon.icon`, an Icon Composer document wit
 
 ## Architecture and compatibility
 
-`OrcKit` contains session models, local RPC, NaCl-authenticated WebSocket streaming, and terminal attachment. Both frontends use the same session service. Each libghostty surface launches the app's bundled `orc attach` in a local PTY. Ghostty 1.3.1 rebuilds a new surface's configuration from its files when the configuration's light/dark state differs from the app's, which drops the surface's command, so Orc applies the configuration again whenever the appearance changes; libghostty handles rendering, input, selection, scrolling, and clipboard operations. The PTY belongs to the session's holder in the runtime, described in [slim/README.md](../slim/README.md).
+`OrcKit` contains Orc.app's session models, local RPC, and NaCl-authenticated WebSocket client. `orc` (`cli/`) is the command line on macOS and Linux, and in sandbox machines, where it reaches Orc through the machine's bridge. Each libghostty surface launches the app's bundled `orc attach` in a local PTY. Ghostty 1.3.1 rebuilds a new surface's configuration from its files when the configuration's light/dark state differs from the app's, which drops the surface's command, so Orc applies the configuration again whenever the appearance changes; libghostty handles rendering, input, selection, scrolling, and clipboard operations. The PTY belongs to the session's holder in the runtime, described in [slim/README.md](../slim/README.md).
 
 The runtime speaks Orca's protocols so the Orca mobile app works unmodified; Orc requires its `terminal.binary-stream.v1`, `terminal.multiplex.v1`, and `orc.agents.v1` capabilities. These are internal protocols, not a stable third-party SDK. Ghostty's full embedding API is also pinned rather than assumed stable.
 
@@ -69,7 +69,7 @@ The runtime speaks Orca's protocols so the Orca mobile app works unmodified; Orc
 
 ## Tests
 
-`swift test` runs unit tests and skips live ones. `npm --prefix slim/frontend test` runs the runtime's suite; see [slim/README.md](../slim/README.md) for its opt-in agent tests. `python3 -m unittest discover -s scripts/tests` covers the build and install scripts.
+`swift test` runs unit tests and skips live ones. `cargo test --manifest-path cli/Cargo.toml` runs the CLI's. `npm --prefix slim/frontend test` runs the runtime's suite, with the CLI from `cli/target/debug/orc` when it is built; see [slim/README.md](../slim/README.md) for its opt-in agent tests. `python3 -m unittest discover -s scripts/tests` covers the build and install scripts.
 
 Run `npm --prefix WebMarkdown ci` and `npm --prefix WebMarkdown test` for Markdown renderer tests. `npm --prefix WebMarkdown run build` bundles the Markdown view for native app development. Build these assets before `swift test` to exercise the Markdown windows with WebKit.
 

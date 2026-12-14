@@ -28,7 +28,7 @@ import uuid
 from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
-CLI = str(Path(os.environ.get('ORC_TEST_CLI', ROOT / '.build/debug/orc')).resolve())
+CLI = str(Path(os.environ.get('ORC_TEST_CLI', ROOT / 'cli/target/debug/orc')).resolve())
 assert os.environ.get('ORC_RUNTIME_DIR'), 'Use an isolated runtime profile'
 assert os.environ.get('ORC_CONFIG_DIR'), 'Use an isolated Orc client profile'
 assert Path(os.environ['ORC_RUNTIME_DIR']).resolve() != Path.home() / '.config/orc/runtime', 'Refusing the daily runtime profile'

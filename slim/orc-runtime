@@ -1,5 +1,7 @@
 #!/bin/sh
 # Starts the bundled runtime frontend from Orc.app/Contents/Resources/Runtime. Orc runs this with
-# --profile DIR; other frontend flags pass through.
+# --profile DIR; other frontend flags pass through. orc-linux, Orc's command for sandbox machines, is in
+# the Mac's bundle only.
 here="$(cd "$(dirname "$0")" && pwd -P)"
+[ -e "$here/orc-linux" ] && set -- --guest-orc "$here/orc-linux" "$@"
 exec "$here/node" "$here/frontend/src/main.ts" --holder "$here/orc-holder" "$@"

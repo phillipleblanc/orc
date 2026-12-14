@@ -12,14 +12,6 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(decoded.payload, source.payload)
         XCTAssertThrowsError(try TerminalFrame(data: Data([0x74, 1])))
     }
-    func testUTF8AtEveryByteBoundary() {
-        let text = "hello 한글 🐳 é\u{1b}[A"
-        let bytes = Data(text.utf8)
-        for split in 0...bytes.count {
-            var decoder = InputDecoder()
-            XCTAssertEqual(decoder.append(bytes.prefix(split)) + decoder.append(bytes.dropFirst(split)), text)
-        }
-    }
     func testNaClInteroperatesWithBoxEasyAndRejectsTampering() throws {
         var pk = [UInt8](repeating: 0, count: 32), sk = pk, shared = pk
         XCTAssertEqual(orc_crypto_keypair(&pk, &sk), 0)
@@ -39,16 +31,6 @@ final class ProtocolTests: XCTestCase {
     }
     func testShellQuoteDoesNotExecuteSessionNames() {
         XCTAssertEqual(shellQuote("a'b; $(echo secret)"), "'a'\"'\"'b; $(echo secret)'")
-    }
-    func testAmbiguousNamesNeverPickArbitrarily() throws {
-        let data = Data("""
-        [{"handle":"term_1","title":"same","worktreeId":"w","worktreePath":"/tmp","connected":true,"writable":true},
-         {"handle":"term_2","title":"same","worktreeId":"w","worktreePath":"/tmp","connected":true,"writable":true}]
-        """.utf8)
-        let sessions = try JSONDecoder().decode([Session].self, from: data)
-        XCTAssertThrowsError(try resolveSession("same", in: sessions))
-        XCTAssertThrowsError(try resolveSession("term_", in: sessions))
-        XCTAssertEqual(try resolveSession("term_1", in: sessions).handle, "term_1")
     }
     func testPairingRejectsMobileScopeAndInvalidKey() throws {
         func link(_ scope: String, _ key: String) throws -> String {

@@ -54,25 +54,11 @@ final class PhonePairingTests: XCTestCase {
         XCTAssertThrowsError(try validate(fixture(), scope: "runtime"), "a phone's offer is not a computer's")
     }
 
-    func testImageAndTerminalQRDecodeToTheSamePairingLink() throws {
+    func testQRImageDecodesToThePairingLink() throws {
         let link = try validate(fixture()).pairingUrl
         let qr = try PhonePairingQR(link: link)
-        func decoded(_ image: CIImage) -> String? {
-            let detector = CIDetector(ofType: CIDetectorTypeQRCode, context: CIContext(), options: [CIDetectorAccuracy: CIDetectorAccuracyHigh])
-            return (detector?.features(in: image.transformed(by: CGAffineTransform(scaleX: 6, y: 6))).first as? CIQRCodeFeature)?.messageString
-        }
-        XCTAssertEqual(decoded(CIImage(cgImage: qr.image)), link)
-        let rows = qr.terminal.components(separatedBy: "\n").map {
-            Array($0.replacingOccurrences(of: "\u{1b}[30;47m", with: "").replacingOccurrences(of: "\u{1b}[0m", with: ""))
-        }
-        let width = try XCTUnwrap(rows.first?.count), height = rows.count * 2
-        var pixels = [UInt8]()
-        for row in rows {
-            pixels += row.map { ($0 == "█" || $0 == "▀") ? UInt8(0) : 255 }
-            pixels += row.map { ($0 == "█" || $0 == "▄") ? UInt8(0) : 255 }
-        }
-        let terminalImage = CIImage(bitmapData: Data(pixels), bytesPerRow: width,
-                                   size: CGSize(width: width, height: height), format: .L8, colorSpace: CGColorSpaceCreateDeviceGray())
-        XCTAssertEqual(decoded(terminalImage), link)
+        let detector = CIDetector(ofType: CIDetectorTypeQRCode, context: CIContext(), options: [CIDetectorAccuracy: CIDetectorAccuracyHigh])
+        let image = CIImage(cgImage: qr.image).transformed(by: CGAffineTransform(scaleX: 6, y: 6))
+        XCTAssertEqual((detector?.features(in: image).first as? CIQRCodeFeature)?.messageString, link)
     }
 }

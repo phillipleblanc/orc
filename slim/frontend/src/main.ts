@@ -60,6 +60,8 @@ const { values } = parseArgs({
   options: {
     profile: { type: 'string' },
     holder: { type: 'string', default: resolve(here, '../../holder/.build/release/orc-holder') },
+    // `orc` for Linux on this Mac's architecture, which sandbox machines run.
+    'guest-orc': { type: 'string', default: resolve(here, `../../../cli/target/${process.arch === 'arm64' ? 'aarch64' : 'x86_64'}-unknown-linux-musl/release/orc`) },
     json: { type: 'boolean', default: false },
     port: { type: 'string' },
     'checkpoint-quiet-ms': { type: 'string' },
@@ -94,7 +96,7 @@ await devices.load()
 const keypair = await loadOrCreateKeypair(profile)
 const log = (line: string) => process.stderr.write(`orc-frontend: ${line}\n`)
 // Machines for sandboxed agents, one per session.
-const sandboxes = new Sandboxes({ profile, store, log })
+const sandboxes = new Sandboxes({ profile, store, log, guestOrc: resolve(values['guest-orc']!) })
 const agents = new AgentDirectory(store, projects, profile, sandboxes)
 const wakes = new WakeDirectory(store, agents, profile, sandboxes)
 const history = new SessionHistory({ store, agents, projects }, new ConversationIndex(profile))

@@ -68,17 +68,6 @@ public func decode<T: Decodable>(_ value: Any, as: T.Type = T.self) throws -> T 
     try JSONDecoder().decode(T.self, from: jsonData(value))
 }
 
-public func resolveSession(_ selector: String, in sessions: [Session]) throws -> Session {
-    if let exact = sessions.first(where: { $0.handle == selector }) { return exact }
-    let named = sessions.filter { $0.name == selector }
-    let matches = named.isEmpty ? sessions.filter { $0.handle.hasPrefix(selector) } : named
-    guard matches.count == 1, let match = matches.first else {
-        if matches.isEmpty { throw OrcError("No session named '\(selector)'. Run `orc list`.") }
-        throw OrcError("Session name '\(selector)' is ambiguous. Use a handle from `orc list`.")
-    }
-    return match
-}
-
 public struct SessionListing: Decodable {
     public let terminals: [Session]
     public let totalCount: Int
@@ -138,16 +127,10 @@ public struct SessionService {
         }
         return project
     }
-    /// Forgets a project; the runtime refuses while sessions belong to it. Its folder is left as it is.
-    public func removeProject(_ project: Workspace) async throws {
-        _ = try await RuntimeRPC.call("repo.remove", ["repo": "id:" + project.id])
-    }
-    /// With `rexTab`, the Rex tab the session is about to be attached in, which the runtime's Rex sync then keeps as the session's tab.
-    public func create(name: String, worktree: String, command: String?, mcp: [String] = [], rexTab: RexTab? = nil) async throws -> String {
+    public func create(name: String, worktree: String, command: String?, mcp: [String] = []) async throws -> String {
         var params: [String: Any] = ["title": try validatedName(name), "worktree": worktree, "clientMutationId": UUID().uuidString]
         if let command, !command.isEmpty { params["command"] = command }
         if !mcp.isEmpty { params["mcp"] = mcp }
-        if let rexTab { params["rexTab"] = rexTab.parameters }
         let response = try await RuntimeRPC.call("terminal.create", params, timeout: 60)
         guard let handle = (response["terminal"] as? [String: Any])?["handle"] as? String else {
             throw OrcError("The runtime did not return the created session. Check `orc list` before retrying.")
@@ -165,10 +148,6 @@ public struct SessionService {
     /// The optional MCP configs of a project (`.mcp/NAME.json`) that an agent can add to its own servers.
     public func mcpConfigs(worktree: String) async throws -> [McpConfig] {
         try decode(await RuntimeRPC.call("mcp.list", ["project": worktree])["configs"] ?? [])
-    }
-    /// Names given as `NAME[,NAME]`.
-    public static func mcpNames(_ text: String) -> [String] {
-        text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
     }
     /// The notifications sessions asked Orc to show since `cursor`, and the cursor to ask from next. Without a cursor,
     /// or with one from an earlier frontend, the newest few, which arrived while Orc was closed.

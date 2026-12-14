@@ -3,18 +3,17 @@ import { execFile, spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { test } from 'node:test'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { destroyProfile, FRONTEND, Frontend, HOLDER, isolatedEnvironment, makeProfile, until } from './harness.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const ORC = process.env.ORC_CLI ?? '/Applications/Orc.app/Contents/Resources/orc'
+const ORC = process.env.ORC_CLI ?? resolve(dirname(fileURLToPath(import.meta.url)), '../../../cli/target/debug/orc')
 const DRIVER = join(here, 'fixtures', 'attach-driver.py')
 const run = promisify(execFile)
 
-// The Swift CLI runs on macOS; a Linux machine that can see the Mac's folders could otherwise find the Mac's.
-const skip = process.platform !== 'darwin' ? 'the Orc CLI runs on macOS' : !existsSync(ORC) && `no Orc CLI at ${ORC}`
+const skip = !existsSync(ORC) && `build the orc CLI (${ORC})`
 
 /** A runtime profile and settings folder of the test's own, with a project folder and the CLI that uses them. */
 async function setUp(t: { after: (fn: () => unknown) => void }) {

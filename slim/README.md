@@ -555,10 +555,10 @@ Opt-in suites:
 - `SLIM_AGENT_TESTS=1 node --test test/agents.test.ts` uses the installed `codex`, `claude`, `pi` and
   `top`. It sends arrows and unsent text only, never Enter.
 - `SLIM_AGENT_TESTS=1 node --test test/agent-commands.test.ts` drives agents through `orc agent` with
-  one-word prompts, which are small model requests. Build the CLI first (`ORC_CLI_ONLY=1 swift build
-  --product orc` in the repository root). Set `SLIM_CLAUDE_TRUSTED_DIR` to a folder Claude already
+  one-word prompts, which are small model requests. Build the CLI first (`cargo build --manifest-path
+  cli/Cargo.toml` in the repository root). Set `SLIM_CLAUDE_TRUSTED_DIR` to a folder Claude already
   trusts to include Claude.
-- `test/orc-cli.test.ts` uses `ORC_CLI` (default: the installed Orc).
+- The CLI tests use `ORC_CLI` (default: `cli/target/debug/orc`) and skip when it is not built.
 - `SLIM_NEXT_HOLDER=/path/to/other/orc-holder node --test test/holder-upgrade.test.ts` needs a
   second holder build.
 - `SLIM_STRESS_SEEDS=1,2,3` selects stress seeds.

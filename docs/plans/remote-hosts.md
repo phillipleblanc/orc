@@ -55,8 +55,8 @@ machine first.
 - **Runtime** (`slim/frontend`): read the boot id from `/proc/sys/kernel/random/boot_id` where `restore.ts` uses
   `sysctl kern.bootsessionuuid`; report sandboxes unavailable off macOS (they need OrbStack); keep the rest as is
   (`scutil` is already darwin-only, and Claude's credentials already fall back to the file).
-- **`orc` for agents on Linux**: the agent-side commands (agent, wake, notify, close, list, brief, pr, hook, mcp) from
-  `src/sandbox/guest/orc`, talking to the runtime's own socket with its auth token instead of a sandbox bridge.
+- **`orc` on Linux**: the Rust `orc` (`cli/`), built for musl, talking to the runtime's own socket with its auth
+  token instead of a sandbox bridge.
 - **Package**: `scripts/build.sh` writes `orc-runtime-linux-<arch>.tar.gz` (Node, the frontend, `orc-holder`, `orc`,
   the agent hooks) into the app bundle, so installing needs nothing downloaded on the host.
 - **Service**: a systemd user unit `orc-runtime.service` (restart on failure, logs to the journal) and `loginctl

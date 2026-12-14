@@ -2,7 +2,8 @@
 # Builds Orc's runtime for Linux hosts: dist/orc-runtime-linux-<arch>.tar.gz for x86_64 and arm64, each with
 # Node.js, the frontend and its production dependencies, a static orc-holder, the launcher, orc for agents and
 # the systemd user unit. The holder is cross-compiled with a swift.org toolchain and its static Linux SDK
-# (ORC_LINUX_SWIFT names that toolchain's swift; Xcode's cannot use the SDK).
+# (ORC_LINUX_SWIFT names that toolchain's swift; Xcode's cannot use the SDK), and orc with Rust's musl
+# targets (rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 SWIFT="${ORC_LINUX_SWIFT:-$HOME/Library/Developer/Toolchains/swift-6.4.3-RELEASE.xctoolchain/usr/bin/swift}"
@@ -35,6 +36,7 @@ if not (target / 'bin/node').exists():
 PY
   "$SWIFT" build -c release --package-path slim/holder --scratch-path slim/holder/.build/linux \
     --swift-sdk "$swift_arch-swift-linux-musl" -Xswiftc -gnone -Xlinker --strip-all
+  (cd cli && cargo build --release --locked --target "$swift_arch-unknown-linux-musl")
   stage="$(mktemp -d "$(pwd)/.build/linux-runtime.XXXXXX")"
   runtime="$stage/runtime"
   mkdir -p "$runtime/frontend" "$runtime/licenses"
@@ -42,7 +44,7 @@ PY
   cp ".build/deps/node-v24.21.0-linux-$node_arch/LICENSE" "$runtime/licenses/Node.js.txt"
   cp "slim/holder/.build/linux/out/Products/Release-staticlinux-$swift_arch/orc-holder" "$runtime/orc-holder"
   cp slim/orc-runtime "$runtime/orc-runtime"
-  cp slim/frontend/src/sandbox/guest/orc "$runtime/orc"
+  cp "cli/target/$swift_arch-unknown-linux-musl/release/orc" "$runtime/orc"
   cp slim/linux/orc-runtime.service "$runtime/orc-runtime.service"
   chmod 755 "$runtime/orc-runtime" "$runtime/orc"
   cp slim/frontend/package.json slim/frontend/package-lock.json "$runtime/frontend/"

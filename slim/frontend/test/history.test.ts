@@ -10,7 +10,7 @@ import { destroyProfile, FRONTEND, Frontend, HOLDER, isolatedEnvironment, makePr
 // Real agents answering one-word prompts: each turn is a small model request on the developer's account.
 const AGENTS = process.env.SLIM_AGENT_TESTS === '1'
 const DAY = 86_400_000
-const ORC = process.env.ORC_CLI ?? resolve(dirname(fileURLToPath(import.meta.url)), '../../../.build/debug/orc')
+const ORC = process.env.ORC_CLI ?? resolve(dirname(fileURLToPath(import.meta.url)), '../../../cli/target/debug/orc')
 
 /** Runs the `orc` CLI against the profile's runtime, as a session named `caller` would. */
 async function cli(profile: string) {

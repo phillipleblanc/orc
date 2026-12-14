@@ -9,7 +9,7 @@ import { promisify } from 'node:util'
 import { destroyProfile, FRONTEND, Frontend, HOLDER, isolatedEnvironment, makeProfile, until } from './harness.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const ORC = process.env.ORC_CLI ?? resolve(here, '../../../.build/debug/orc')
+const ORC = process.env.ORC_CLI ?? resolve(here, '../../../cli/target/debug/orc')
 const run = promisify(execFile)
 // Drives `orc attach TARGET` in a PTY: waits for it to attach, types a line, detaches with Ctrl-], and reports.
 const ATTACH = `
@@ -37,8 +37,7 @@ out += drain(3)
 os.waitpid(pid, 0)
 print(json.dumps({'attached': b'Attaching to' in out, 'output': out[-1500:].decode('utf8', 'replace')}))
 `
-// The Swift CLI runs on macOS; a Linux machine that can see the Mac's folders could otherwise find the Mac's.
-const skip = process.platform !== 'darwin' ? 'the Orc CLI runs on macOS' : !existsSync(ORC) && `build the orc CLI (${ORC})`
+const skip = !existsSync(ORC) && `build the orc CLI (${ORC})`
 
 /** A runtime of the test's own and the CLI that uses it, with standard input when given. */
 async function runtime(t: { after: (fn: () => unknown) => void }) {
@@ -58,6 +57,8 @@ async function runtime(t: { after: (fn: () => unknown) => void }) {
     child.stdout.on('data', (chunk) => { stdout += chunk })
     child.stderr.on('data', (chunk) => { stderr += chunk })
     child.on('close', (code) => code === 0 ? resolveRun(stdout) : reject(new Error(`orc ${args.join(' ')} exited ${code}: ${stderr}`)))
+    // A command that reads no input may exit before it is written; its exit status and output still decide.
+    child.stdin.on('error', () => {})
     child.stdin.end(input ?? '')
   })
   return { profile, env, frontend, orc, rpc: frontend.rpc.bind(frontend) }
@@ -81,7 +82,10 @@ test('the orc CLI joins a group, lists every host\'s sessions by host, and says 
   const lines = rows.trim().split('\n').map((line) => line.split('\t'))
   assert.deepEqual(lines[0], ['SESSION', 'HOST', 'STATE', 'PROJECT'])
   assert.deepEqual(lines.slice(1).map(([name, host, state]) => [name, host, state]).sort(), [['alpha', home, 'running'], ['beta', 'laptop', 'running']])
-  assert.match(await primary.orc(['host', 'list']), new RegExp(`${home}: the primary of a group\\n  laptop\\tmember\\tonline\\t1 sessions`))
+  // The primary learns the laptop's sessions over the group's link, after the laptop lists them.
+  const membership = new RegExp(`${home}: the primary of a group\\n  laptop\\tmember\\tonline\\t1 sessions`)
+  let hostList = ''
+  await until(async () => membership.test(hostList = await primary.orc(['host', 'list'])), 15_000, 'the primary counting the laptop\'s session', () => hostList)
 
   // Projects and sessions on the primary, made from the laptop, and attaching to one there.
   const remoteProject = join(primary.profile, 'remote-project')

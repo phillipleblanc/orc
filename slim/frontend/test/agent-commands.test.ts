@@ -12,7 +12,7 @@ import { connectWithGrant, type RuntimeClient } from './runtime-client.ts'
 // Real agents answering one-word prompts: each turn is a small model request on the developer's account.
 const ENABLED = process.env.SLIM_AGENT_TESTS === '1'
 const here = dirname(fileURLToPath(import.meta.url))
-const ORC = process.env.ORC_CLI ?? resolve(here, '../../../.build/debug/orc')
+const ORC = process.env.ORC_CLI ?? resolve(here, '../../../cli/target/debug/orc')
 // Claude asks to trust every new folder; its test runs only in a folder the developer already trusts.
 const CLAUDE_DIR = process.env.SLIM_CLAUDE_TRUSTED_DIR
 const run = promisify(execFile)
@@ -50,6 +50,8 @@ test('agents spawn, take messages by name, report status, and survive a frontend
     let stdout = '', stderr = ''
     child.stdout.on('data', (chunk) => { stdout += chunk })
     child.stderr.on('data', (chunk) => { stderr += chunk })
+    // A command that reads no input may exit before it is written; its exit status and output still decide.
+    child.stdin.on('error', () => {})
     child.stdin.end(options.input ?? '')
     const code = await new Promise((resolveExit) => child.on('exit', resolveExit))
     return { code, stdout, stderr, json: () => JSON.parse(stdout) }

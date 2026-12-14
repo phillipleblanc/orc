@@ -53,6 +53,7 @@ export class Sandboxes extends EventEmitter {
   readonly orb: OrbStack
   readonly profile: string
   private readonly store: SessionStore
+  private readonly guestOrc: string
   private readonly tag: string
   private readonly user = userInfo().username
   private readonly home = homedir()
@@ -64,9 +65,10 @@ export class Sandboxes extends EventEmitter {
   private serveOrc: (session: TerminalSession, channel: Channel) => void = (_session, channel) => channel.end()
   private sshAgent: Promise<string | null> | null = null
 
-  constructor(options: { profile: string; store: SessionStore; log: (line: string) => void; orb?: OrbStack }) {
+  constructor(options: { profile: string; store: SessionStore; log: (line: string) => void; guestOrc: string; orb?: OrbStack }) {
     super()
     this.profile = options.profile
+    this.guestOrc = options.guestOrc
     this.store = options.store
     this.log = options.log
     this.orb = options.orb ?? new OrbStack()
@@ -411,7 +413,7 @@ export class Sandboxes extends EventEmitter {
       await this.orb.exec(machine, this.user, ['/bin/sh', '-c', `cd "$HOME" && rm -rf ${removed} && tar -xf - --no-overwrite-dir -C "$HOME"`], { input: homeArchive, timeoutMs: 300_000 })
 
       await mkdir(join(rootStage, dirname(GUEST_ORC).slice(1)), { recursive: true })
-      await copyFile(join(GUEST, 'orc'), join(rootStage, GUEST_ORC.slice(1)))
+      await copyFile(this.guestOrc, join(rootStage, GUEST_ORC.slice(1)))
       await chmod(join(rootStage, GUEST_ORC.slice(1)), 0o755)
       await mkdir(join(rootStage, dirname(GUEST_BRIDGE).slice(1)), { recursive: true })
       await copyFile(join(GUEST, 'bridge.py'), join(rootStage, GUEST_BRIDGE.slice(1)))

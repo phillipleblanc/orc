@@ -3,9 +3,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 ORC_BOOTSTRAP_FLAGS=()
 ORC_NPM_FLAGS=()
+ORC_CARGO_FLAGS=(--locked)
 if [[ "${1:-}" == --offline ]]; then
   ORC_BOOTSTRAP_FLAGS+=(--offline)
   ORC_NPM_FLAGS+=(--offline)
+  ORC_CARGO_FLAGS+=(--offline)
   [[ -f .build/deps/sodium/lib/libsodium.a && -f .build/deps/ghostty-build-v3.complete ]] || {
     echo 'Offline builds require the prepared libsodium and Ghostty caches. Build once online first.' >&2; exit 1;
   }
@@ -23,6 +25,10 @@ node slim/frontend/scripts/build-chat-vendor.mjs
 node slim/frontend/scripts/build-phone.mjs
 swift build -c release
 swift build -c release --package-path slim/holder
+# orc for this Mac, and for Linux on its architecture for sandbox machines (rustup target add <arch>-unknown-linux-musl).
+ORC_LINUX_TARGET="$(uname -m | sed 's/arm64/aarch64/')-unknown-linux-musl"
+# From cli/, whose .cargo/config.toml links the Linux targets with rust-lld.
+(cd cli && cargo build --release "${ORC_CARGO_FLAGS[@]}" && cargo build --release "${ORC_CARGO_FLAGS[@]}" --target "$ORC_LINUX_TARGET")
 ORC_BIN="$(swift build -c release --show-bin-path)"
 ORC_HOLDER_BIN="$(swift build -c release --package-path slim/holder --show-bin-path)"
 ORC_PACKAGE_DIR="$(mktemp -d "$(pwd)/.build/orc-package.XXXXXX")"
@@ -30,7 +36,7 @@ trap 'rm -rf "$ORC_PACKAGE_DIR"' EXIT
 ORC_APP="$ORC_PACKAGE_DIR/Orc.app"
 mkdir -p "$ORC_APP/Contents/MacOS" "$ORC_APP/Contents/Resources"
 cp "$ORC_BIN/OrcDesktop" "$ORC_APP/Contents/MacOS/Orc"
-cp "$ORC_BIN/orc" "$ORC_APP/Contents/Resources/orc"
+cp cli/target/release/orc "$ORC_APP/Contents/Resources/orc"
 cp Resources/Info.plist "$ORC_APP/Contents/Info.plist"
 cp Resources/terminal.conf "$ORC_APP/Contents/Resources/"
 ditto pi "$ORC_APP/Contents/Resources/pi"
@@ -49,6 +55,7 @@ ORC_RUNTIME="$ORC_APP/Contents/Resources/Runtime"
 mkdir -p "$ORC_RUNTIME/frontend"
 cp .build/deps/node-v24.21.0/bin/node "$ORC_RUNTIME/node"
 cp "$ORC_HOLDER_BIN/orc-holder" "$ORC_RUNTIME/orc-holder"
+cp "cli/target/$ORC_LINUX_TARGET/release/orc" "$ORC_RUNTIME/orc-linux"
 cp slim/orc-runtime "$ORC_RUNTIME/orc-runtime"
 cp slim/frontend/package.json slim/frontend/package-lock.json "$ORC_RUNTIME/frontend/"
 rsync -a slim/frontend/src/ "$ORC_RUNTIME/frontend/src/"

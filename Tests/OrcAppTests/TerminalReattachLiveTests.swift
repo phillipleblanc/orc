@@ -15,11 +15,11 @@ final class TerminalReattachLiveTests: XCTestCase {
         return worktree
     }
 
-    /// The `orc` command `swift build` made, unless `ORC_TEST_CLI` names another.
+    /// The `orc` command `cargo build` made in `cli/`, unless `ORC_TEST_CLI` names another.
     private var cli: String {
         ProcessInfo.processInfo.environment["ORC_TEST_CLI"] ?? URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent(".build/debug/orc").path
+            .appendingPathComponent("cli/target/debug/orc").path
     }
 
     @MainActor func testAKilledAttachReconnectsWhileItsSessionRuns() async throws {
