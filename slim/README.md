@@ -461,9 +461,8 @@ member only over that connection.
   member sends with `host.stream`. A member's subscriptions take stream ids below 2^31 and the primary's take
   ids from 2^31 up. Frames and events come back under the client's own stream id; a stream whose host goes away
   ends with an `offline` Error frame, and a subscription to a host that is unreachable is refused with one.
-  `host.connection` (`host`), on the local socket, returns where a member reaches its primary directly
-  (`endpoint`, `deviceToken`, `publicKeyB64` from the member's link); for another host it returns an `error`, and
-  `known: false` for a name the group lacks.
+  `host.connection` (`host`), on the local socket, says whether the group has the host (`known`), and for a
+  member's primary, where the member reaches it (`endpoint`, `deviceToken`, `publicKeyB64` from its link).
 - **Notifications:** a session's `notify.post` is shared with the group: a member sends it with `host.notify`
   (keeping it until it is connected), and the primary keeps the last 50 from every host, numbered, and sends
   each to the members other than its sender. A member's `host.link` carries `since`, the number of the last one

@@ -49,7 +49,7 @@ final class MarkdownWindowTests: XCTestCase {
         let source = "# Rendered document\n\n**Bold** text.\n\n```swift\nlet x = 1\n```\n"
         let url = try file("document.md", source)
         XCTAssertTrue(MarkdownWindowController.open(url, relativeTo: root))
-        let controller = try XCTUnwrap(MarkdownWindowController.documents[url])
+        let controller = try XCTUnwrap(MarkdownWindowController.documents[.init(url: url)])
         XCTAssertEqual(controller.model.mode, .rendered)
         XCTAssertEqual(controller.window?.representedURL, url)
         let web = try await renderedView(controller, heading: "Rendered document")
@@ -68,28 +68,28 @@ final class MarkdownWindowTests: XCTestCase {
         controller.model.mode = .raw
         let next = try file("other.md", "# Other document")
         XCTAssertTrue(MarkdownWindowController.open(next, relativeTo: root))
-        XCTAssertEqual(MarkdownWindowController.documents[next]?.model.mode, .rendered)
+        XCTAssertEqual(MarkdownWindowController.documents[.init(url: next)]?.model.mode, .rendered)
         XCTAssertEqual(MarkdownWindowController.documents.count, 2)
         let anchored = try XCTUnwrap(URL(string: url.absoluteString + "#rendered-document"))
         XCTAssertTrue(MarkdownWindowController.open(anchored, relativeTo: root))
-        XCTAssertTrue(MarkdownWindowController.documents[url] === controller)
+        XCTAssertTrue(MarkdownWindowController.documents[.init(url: url)] === controller)
         XCTAssertEqual(controller.model.fragment, "rendered-document")
         XCTAssertEqual(MarkdownWindowController.documents.count, 2)
         controller.close()
-        XCTAssertNil(MarkdownWindowController.documents[url])
+        XCTAssertNil(MarkdownWindowController.documents[.init(url: url)])
     }
     @MainActor func testRenderedLinkOpensAnotherMarkdownWindowAndHTMLCannotExecute() async throws {
         _ = NSApplication.shared
         let next = try file("next.md", "# Linked document")
         let url = try file("index.md", "# Index\n\n[Next](next.md)\n\n<script>window.pwned = true</script>\n\n<a href='javascript:alert(1)'>Unsafe</a>")
         XCTAssertTrue(MarkdownWindowController.open(url, relativeTo: root))
-        let controller = try XCTUnwrap(MarkdownWindowController.documents[url])
+        let controller = try XCTUnwrap(MarkdownWindowController.documents[.init(url: url)])
         let web = try await renderedView(controller, heading: "Index")
         let safe = try await web.evaluateJavaScript("typeof window.pwned === 'undefined' && !document.querySelector('a[href^=\"javascript:\"]')")
         XCTAssertEqual(safe as? Bool, true)
         _ = try await web.evaluateJavaScript("document.querySelector('a').click()")
-        try await waitFor { MarkdownWindowController.documents[next] != nil }
-        let linked = try XCTUnwrap(MarkdownWindowController.documents[next])
+        try await waitFor { MarkdownWindowController.documents[.init(url: next)] != nil }
+        let linked = try XCTUnwrap(MarkdownWindowController.documents[.init(url: next)])
         XCTAssertEqual(linked.model.mode, .rendered)
         _ = try await renderedView(linked, heading: "Linked document")
     }
@@ -102,7 +102,7 @@ final class MarkdownWindowTests: XCTestCase {
         try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: root.appendingPathComponent("image.png"))
         let url = try file("images.md", "# Images\n\n![Local](image.png)\n\n![Remote](https://example.invalid/tracking.png)")
         XCTAssertTrue(MarkdownWindowController.open(url, relativeTo: root))
-        let controller = try XCTUnwrap(MarkdownWindowController.documents[url])
+        let controller = try XCTUnwrap(MarkdownWindowController.documents[.init(url: url)])
         let web = try await renderedView(controller, heading: "Images")
         let deadline = Date().addingTimeInterval(10)
         while (try await web.evaluateJavaScript("document.querySelector('img').naturalWidth")) as? Int != 8 {
@@ -119,14 +119,14 @@ final class MarkdownWindowTests: XCTestCase {
                                           "worktreePath": root.path, "connected": false, "writable": false])
         let terminal = GhosttyView(session: session)
         XCTAssertTrue(terminal.openMarkdownLink("terminal.md:12:3"))
-        XCTAssertEqual(MarkdownWindowController.documents[url]?.model.mode, .rendered)
+        XCTAssertEqual(MarkdownWindowController.documents[.init(url: url)]?.model.mode, .rendered)
         XCTAssertFalse(terminal.openMarkdownLink("https://example.com/readme.md"))
     }
     @MainActor func testMissingMarkdownStaysInOrcAndOtherURLsAreNotClaimed() async throws {
         _ = NSApplication.shared
         let missing = root.appendingPathComponent("missing.md").standardizedFileURL
         XCTAssertTrue(MarkdownWindowController.open(missing, relativeTo: root))
-        let controller = try XCTUnwrap(MarkdownWindowController.documents[missing])
+        let controller = try XCTUnwrap(MarkdownWindowController.documents[.init(url: missing)])
         try await waitFor { controller.model.error != nil }
         XCTAssertNil(controller.model.document)
         XCTAssertFalse(MarkdownWindowController.open(URL(string: "https://example.com/README.md")!, relativeTo: root))

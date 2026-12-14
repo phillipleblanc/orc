@@ -2,7 +2,6 @@
 
 use crate::error::{OrcError, Result};
 use crate::frames::{opcode, Frame};
-use crate::hosts::{self, RemoteHost};
 use crate::input::{AttachExit, AttachInput, InputDecoder};
 use crate::pairing::Pairing;
 use crate::paths;
@@ -40,9 +39,7 @@ const RESET: &str = "\x1b[?2026l\x1b[<u\x1b[=0u\x1b[?2004l\x1b[?1000l\x1b[?1002l
 
 struct Attach<'a> {
     terminal: &'a Session,
-    /// A Mac Orc views, which it connects to.
-    host: Option<&'a RemoteHost>,
-    /// The host of this runtime's group that runs the terminal, through this runtime.
+    /// The other host of this runtime's group that runs the terminal, which this runtime relays it from.
     relay: Option<String>,
     pairing: Pairing,
     read_only: bool,
@@ -84,23 +81,17 @@ struct Attach<'a> {
     pending_status: Option<Vec<Value>>,
 }
 
-/// Attaches to `terminal`, on `host` or this host's runtime, until it is detached, ends, or the person asks for the
-/// session picker.
-pub fn run(terminal: &Session, host: Option<&RemoteHost>, options: Options) -> Result<AttachExit> {
+/// Attaches to `terminal`, on this host or on `relay`, another host of the group, through this host's runtime, until it
+/// is detached, ends, or the person asks for the session picker.
+pub fn run(terminal: &Session, relay: Option<&str>, options: Options) -> Result<AttachExit> {
     if !util::isatty(0) || !util::isatty(1) {
         return Err(OrcError::new("Attach needs an interactive terminal. Run it in Ghostty, or use `orc list --json`."));
     }
-    // A host of this runtime's group is reached through this runtime, which relays its terminal.
-    let relay = host.filter(|host| host.in_group).map(|host| host.name.clone());
-    let host = host.filter(|host| !host.in_group);
-    let pairing = match host {
-        Some(host) => host.pairing(),
-        None => Pairing::load(&paths::runtime_dir())?,
-    };
+    let relay = relay.map(str::to_string);
+    let pairing = Pairing::load(&paths::runtime_dir())?;
     let (events, receiver) = mpsc::channel();
     let mut attach = Attach {
         terminal,
-        host,
         relay,
         pairing,
         read_only: options.read_only,
@@ -325,26 +316,21 @@ impl Attach<'_> {
         let generation = self.generation;
         let events = self.events.clone();
         let pairing = self.pairing.clone();
-        let host = self.host.cloned();
         let relay = self.relay.clone();
         let handle = self.terminal.handle.clone();
         let incarnation = self.terminal.incarnation_id.clone();
         std::thread::spawn(move || {
             let sink = events.clone();
             let result = (|| {
-                let endpoint = match &host {
-                    Some(host) => host.endpoint.clone(),
-                    None => local_endpoint(&runtime::ensure_running().map_err(|e| (e, false))?).map_err(|e| (e, false))?,
-                };
+                let endpoint = local_endpoint(&runtime::ensure_running().map_err(|e| (e, false))?).map_err(|e| (e, false))?;
                 let connection = Connection::open(&endpoint, &pairing, move |event| {
                     let _ = sink.send(Ev::Ws(generation, event));
                 })
-                .map_err(|error| match &host {
-                    Some(host) => (hosts::refused(error, host), false),
-                    None if error.code.as_deref() == Some("unauthorized") => {
+                .map_err(|error| match error.code.as_deref() {
+                    Some("unauthorized") => {
                         (OrcError::new("The runtime rejected this connection. Remove connection.json from Orc's configuration directory so Orc requests new access."), false)
                     }
-                    None => (error, false),
+                    _ => (error, false),
                 })?;
                 let checked = (|| {
                     let status = connection.request("status.get", json!({}), 15).map_err(|e| (e, false))?;

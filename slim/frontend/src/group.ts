@@ -349,8 +349,8 @@ export class Group extends EventEmitter {
   }
 
   /**
-   * Where a member reaches its primary directly, for a client of the member to attach there. Other hosts are
-   * reached only through the primary. `known` is false for a name the group does not have.
+   * Whether the group has a host of that name (`known`), and for a member's primary, where the member reaches it
+   * directly, which `orc host add` gives a new host.
    */
   connection(host: string): Record<string, unknown> {
     const primary = this.config.primary
@@ -358,10 +358,7 @@ export class Group extends EventEmitter {
       const offer = parsePairingLink(primary.link)
       return { known: true, name: host, endpoint: offer.endpoint, deviceToken: offer.deviceToken, publicKeyB64: offer.publicKeyB64 }
     }
-    if (!this.knows(host)) return { known: false }
-    if (host === this.name) return { known: true, name: host, error: `${host} is this host` }
-    const through = primary?.name ?? this.name
-    return { known: true, name: host, error: `${host} is reached only through ${through}; attach to its sessions on ${host} or ${through}` }
+    return this.knows(host) ? { known: true, name: host } : { known: false }
   }
 
   /** Shares a notification this runtime's session asked for with every other host. */

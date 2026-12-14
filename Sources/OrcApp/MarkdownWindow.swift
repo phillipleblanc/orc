@@ -3,22 +3,28 @@ import SwiftUI
 import OrcKit
 
 @MainActor final class MarkdownWindowController: NSWindowController, NSWindowDelegate {
-    static private(set) var documents: [URL: MarkdownWindowController] = [:]
+    /// A file on this Mac, or on another host.
+    struct Document: Hashable {
+        let url: URL
+        var host: String? = nil
+    }
+    static private(set) var documents: [Document: MarkdownWindowController] = [:]
     let model: MarkdownViewModel
 
-    @discardableResult static func open(_ url: URL, relativeTo directory: URL) -> Bool {
-        guard let link = MarkdownFileLink(url, relativeTo: directory) else { return false }
+    @discardableResult static func open(_ url: URL, relativeTo directory: URL, host: String? = nil) -> Bool {
+        guard let link = MarkdownFileLink(url, relativeTo: directory, host: host) else { return false }
         open(link)
         return true
     }
     static func open(_ link: MarkdownFileLink) {
         let controller: MarkdownWindowController
-        if let existing = documents[link.fileURL] {
+        let document = Document(url: link.fileURL, host: link.host)
+        if let existing = documents[document] {
             controller = existing
             controller.model.fragment = link.fragment
         } else {
             controller = MarkdownWindowController(link: link)
-            documents[link.fileURL] = controller
+            documents[document] = controller
         }
         controller.showWindow(nil)
         controller.window?.makeKeyAndOrderFront(nil)
@@ -28,8 +34,9 @@ import OrcKit
         model = MarkdownViewModel(link: link)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 980, height: 760),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        window.title = link.fileURL.lastPathComponent
-        window.representedURL = link.fileURL
+        window.title = link.fileURL.lastPathComponent + (link.host.map { " — \($0)" } ?? "")
+        // Only this Mac's files have a proxy icon in the title bar.
+        if link.host == nil { window.representedURL = link.fileURL }
         window.minSize = NSSize(width: 540, height: 400)
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: MarkdownDocumentView(model: model))
@@ -38,12 +45,13 @@ import OrcKit
         window.center()
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-    func windowWillClose(_ notification: Notification) { Self.documents.removeValue(forKey: model.url) }
+    func windowWillClose(_ notification: Notification) { Self.documents.removeValue(forKey: Document(url: model.url, host: model.host)) }
 }
 
 @MainActor final class MarkdownViewModel: ObservableObject {
     enum Mode: String, CaseIterable { case rendered = "Rendered", raw = "Raw" }
     let url: URL
+    let host: String?
     @Published var mode: Mode = .rendered
     @Published var fragment: String?
     @Published private(set) var document: MarkdownDocument?
@@ -51,13 +59,13 @@ import OrcKit
     @Published private(set) var loading = false
     @Published var error: String?
     private var generation = UUID()
-    init(link: MarkdownFileLink) { url = link.fileURL; fragment = link.fragment }
+    init(link: MarkdownFileLink) { url = link.fileURL; host = link.host; fragment = link.fragment }
     func reload() async {
         let generation = UUID(); self.generation = generation
         loading = true; error = nil
-        let url = self.url
+        let url = self.url, host = self.host
         do {
-            let document = try await Task.detached { try await MarkdownDocument.load(url) }.value
+            let document = try await Task.detached { try await MarkdownDocument.load(url, host: host) }.value
             guard !Task.isCancelled, self.generation == generation else { return }
             self.document = document; revision = UUID()
         } catch {

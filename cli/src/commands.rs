@@ -108,9 +108,9 @@ fn list(options: Args, json: bool) -> Result<()> {
 }
 
 fn projects(mut options: Args, json: bool) -> Result<()> {
-    // Another host's projects: a host of this runtime's group, or a Mac Orc views.
+    // Another host's projects.
     if let Some(host) = options.value("--host")? {
-        hosts::use_remote(hosts::named(&host)?);
+        hosts::use_remote(&host)?;
     }
     if options.first() == Some("add") {
         options.words.remove(0);
@@ -225,7 +225,7 @@ fn new(mut options: Args, json: bool) -> Result<()> {
         if project.is_none() {
             fail!("Name the project with --project to start a session on {host}.");
         }
-        hosts::use_remote(hosts::named(host)?);
+        hosts::use_remote(host)?;
     }
     let mcp = options.value("--mcp")?.map(|m| sessions::mcp_names(&m)).unwrap_or_default();
     if options.len() > 1 || options.first().is_some_and(|w| w.starts_with("--")) {
@@ -375,16 +375,13 @@ pub fn attach_command(mut options: Args) -> Result<i32> {
     // Orc.app names the viewer of each of its terminals and reports what is on screen for it.
     let client_id = options.value("--client-id")?;
     let viewport_ownership = options.flag("--viewport-ownership");
-    // A session on another host: a host of this runtime's group (also as NAME@HOST), or a Mac Orc views.
-    let mut host = match options.value("--host")? {
-        Some(name) => Some(hosts::named(&name)?),
-        None => None,
-    };
+    // A session on another host of the group, with --host or as NAME@HOST.
+    let mut host = options.value("--host")?;
     if host.is_none() {
         if let Some(selector) = options.words.first().cloned() {
             if let Some(at) = selector.rfind('@').filter(|&at| at > 0) {
-                if let Some(group) = hosts::group(&selector[at + 1..])? {
-                    host = Some(group);
+                if hosts::in_group(&selector[at + 1..])? {
+                    host = Some(selector[at + 1..].to_string());
                     options.words[0] = selector[..at].to_string();
                 }
             }
@@ -394,7 +391,7 @@ pub fn attach_command(mut options: Args) -> Result<i32> {
         fail!("Usage: orc attach [NAME] [--read-only] [--no-reconnect], or orc attach NAME --host HOST");
     }
     if let Some(host) = &host {
-        hosts::use_remote(host.clone());
+        hosts::use_remote(host)?;
     }
     // Switching opens the session picker, which creates sessions from this computer's defaults.
     let session_switching = !no_session_switch && host.is_none();
@@ -448,7 +445,7 @@ pub fn attach_command(mut options: Args) -> Result<i32> {
         }
         let bridge = if herdr_child { Herdr::current().and_then(|h| herdr::Bridge::start(h, &terminal)) } else { None };
         let options = Options { read_only, reconnect: !no_reconnect, session_switching, client_id: client_id.clone(), viewport_ownership };
-        let result = attach::run(&terminal, host.as_ref(), options);
+        let result = attach::run(&terminal, host.as_deref(), options);
         if let Some(bridge) = bridge {
             bridge.stop();
         }

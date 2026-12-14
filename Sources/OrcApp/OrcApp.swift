@@ -11,7 +11,6 @@ import OrcKit
     @StateObject private var overviewAgents = OverviewAgents()
     @AppStorage("sidebarHidden") private var sidebarHidden = false
     @Environment(\.openWindow) private var openWindow
-    init() { HostSelection.apply() }
     var body: some Scene {
         Window("Orc", id: "sessions") { SessionWindow(model: model, sidebarOrder: sidebarOrder, usage: usage, briefs: briefs) }
             // The sidebar and the terminal run to the top of the window, beside the window's buttons.
@@ -25,8 +24,6 @@ import OrcKit
                 CommandGroup(after: .newItem) {
                     Button("Quick Terminal") { model.revealWindow?(); model.quickTerminalRequest = UUID() }
                         .keyboardShortcut("j")
-                        // A quick terminal runs on this Mac, in the folder of a session of this Mac.
-                        .disabled(HostSelection.current != nil)
                     Button("Open…") { model.revealWindow?(); model.showOpen = true }.keyboardShortcut("k")
                     Button("Session Overview") { openWindow(id: "overview") }
                         .keyboardShortcut("o", modifiers: [.command, .shift])
@@ -39,18 +36,6 @@ import OrcKit
                 CommandGroup(before: .sidebar) {
                     Button(sidebarHidden ? "Show Sidebar" : "Hide Sidebar") { sidebarHidden.toggle() }
                         .keyboardShortcut("s", modifiers: [.control, .command])
-                }
-                CommandMenu("Host") {
-                    Picker("Host", selection: Binding(get: { HostSelection.current?.id ?? "" }, set: { id in
-                        guard id != (HostSelection.current?.id ?? "") else { return }
-                        HostSelection.switchTo(id.isEmpty ? nil : try? RemoteHosts.load(id))
-                    })) {
-                        Text("This Mac").tag("")
-                        ForEach((try? RemoteHosts.list()) ?? []) { Text($0.name).tag($0.id) }
-                    }
-                    .pickerStyle(.inline)
-                    Divider()
-                    Button("Connect to a Mac…") { model.revealWindow?(); model.devicesPane = .connect }
                 }
             }
         Window("Session Overview", id: "overview") { SessionOverviewView(model: model, briefs: briefs, usage: usage, agents: overviewAgents) }
@@ -118,11 +103,11 @@ import OrcKit
     private var badgeCount: Int?
     private var badgeTask: Task<Void, Never>?
     /// The notifications already shown, kept across launches so reopening Orc shows only the ones that came while it was closed.
-    private var notificationCursor: NotificationCursor? = UserDefaults.standard.data(forKey: HostSelection.defaultsKey("notificationCursor"))
+    private var notificationCursor: NotificationCursor? = UserDefaults.standard.data(forKey: "notificationCursor")
         .flatMap { try? JSONDecoder().decode(NotificationCursor.self, from: $0) } {
         didSet {
             guard notificationCursor != oldValue else { return }
-            UserDefaults.standard.set(try? JSONEncoder().encode(notificationCursor), forKey: HostSelection.defaultsKey("notificationCursor"))
+            UserDefaults.standard.set(try? JSONEncoder().encode(notificationCursor), forKey: "notificationCursor")
         }
     }
 
@@ -350,7 +335,7 @@ struct SessionWindow: View {
     @Environment(\.controlActiveState) private var controlActiveState
     @StateObject private var durableChat = DurableChatModel()
     /// Projects whose sidebar sections are collapsed, by project id, one per line.
-    @AppStorage(HostSelection.defaultsKey("collapsedSidebarProjects")) private var collapsedProjectsStorage = ""
+    @AppStorage("collapsedSidebarProjects") private var collapsedProjectsStorage = ""
     @State private var renamingSession: Session?
     @State private var closingSession: Session?
     @State private var closeError: String?
@@ -424,16 +409,16 @@ struct SessionWindow: View {
         }
         .ignoresSafeArea(.container, edges: .top)
         .frame(minWidth: 900, minHeight: 440)
-        .navigationTitle(HostSelection.current.map { "Orc — \($0.name)" } ?? "Orc")
+        .navigationTitle("Orc")
         .background(TerminalWindowBackground(engine: ghostty, showingTerminal: showsTerminal).allowsHitTesting(false).accessibilityHidden(true))
         .sheet(isPresented: $model.showCreate) { CreateSessionView(model: model) }
         .sheet(isPresented: $model.showProject) { AddProjectView(model: model) }
         .sheet(item: $model.devicesPane) { pane in
-            DevicesView(pane: pane, theme: GhosttyEngine.shared.theme, run: HostSelection.current == nil ? { command in
+            DevicesView(pane: pane, theme: GhosttyEngine.shared.theme) { command in
                 let orc = Bundle.main.resourceURL?.appendingPathComponent("orc").path ?? "orc"
                 let handle = try await model.service.run(name: command.sessionName, command: command.shellCommand(orc: orc))
                 await model.refresh(); model.selected = handle; model.devicesPane = nil
-            } : nil)
+            }
         }
         .sheet(item: $creatingChildOf) { CreateSessionView(model: model, parent: $0) }
         .sheet(item: $renamingSession) { RenameSessionView(model: model, session: $0) }
@@ -515,7 +500,7 @@ struct SessionWindow: View {
                 UsageRings(model: usage)
                 // The count is left out when the usage rings leave no room for it.
                 ViewThatFits(in: .horizontal) {
-                    Text("\(model.sessions.count) session\(model.sessions.count == 1 ? "" : "s")" + (HostSelection.current.map { " on \($0.name)" } ?? ""))
+                    Text("\(model.sessions.count) session\(model.sessions.count == 1 ? "" : "s")")
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     Color.clear.frame(width: 0, height: 0)
                 }
@@ -559,7 +544,7 @@ struct SessionWindow: View {
                 }
             }
             Spacer(minLength: 0)
-            if let selected, HostSelection.current == nil {
+            if let selected {
                 // A quick terminal is a shell on this Mac, in the session's folder.
                 ChromeButton(title: "Quick Terminal", systemImage: "terminal", shortcut: "⌘J") { openQuickTerminal(toggle: false) }
                     .disabled(!showsTerminal || selected.host != nil)
@@ -647,7 +632,7 @@ struct SessionWindow: View {
     /// Opens the selected session's quick terminal, or gives it the keyboard; with `toggle`, a quick terminal that has
     /// the keyboard gives it back to the session's own terminal.
     private func openQuickTerminal(toggle: Bool) {
-        guard let selected, showsTerminal, HostSelection.current == nil else { return }
+        guard let selected, showsTerminal, selected.host == nil else { return }
         guard let terminal = quickTerminals.terminal(for: selected.handle) else { quickTerminals.open(selected); return }
         if toggle, terminal.window?.firstResponder === terminal { focusAgent() } else { terminal.window?.makeFirstResponder(terminal) }
     }
@@ -661,13 +646,8 @@ struct SessionWindow: View {
     @ViewBuilder private var emptyState: some View {
         switch placeholder {
         case .runtimeNotConnected:
-            if let host = HostSelection.current {
-                ContentUnavailableView("Can't Reach \(host.name)", systemImage: "bolt.horizontal.circle",
-                                       description: Text("Orc keeps trying. \(host.name) must be awake, running Orc, and reachable at \(host.endpoint)."))
-            } else {
-                ContentUnavailableView("Runtime Not Connected", systemImage: "bolt.horizontal.circle",
-                                       description: Text("Orc is reconnecting to the session runtime."))
-            }
+            ContentUnavailableView("Runtime Not Connected", systemImage: "bolt.horizontal.circle",
+                                   description: Text("Orc is reconnecting to the session runtime."))
         case .offline(let session):
             if let host = session.host, session.hostOnline == false {
                 ContentUnavailableView("\(host) Is Offline", systemImage: "bolt.horizontal.circle",
@@ -839,7 +819,7 @@ struct CreateSessionView: View {
         }
         .task {
             do {
-                let config = try await HostData.configuration()
+                let config = try OrcConfiguration.load()
                 agent = config.defaultSessionType.rawValue
                 let project: Workspace
                 if let parent {

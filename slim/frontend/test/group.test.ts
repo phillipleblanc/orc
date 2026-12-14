@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import { createServer, type AddressInfo } from 'node:net'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import { pairingLink } from '../src/devices.ts'
 import { Opcode, type TerminalFrame } from '../src/terminal-frames.ts'
@@ -88,11 +90,11 @@ test('runtimes in a group list each other\'s sessions, forward requests by host,
     await until(async () => (await rpc('notify.since', {})).notifications.some((note: any) => note.session === 'gamma@desk' && note.message === 'desk finished') ? true : null,
       10_000, `the ${label} showing the desk's notification`)
   }
-  // A member reaches the primary directly; another member only through it.
+  // A member says where it reaches the primary; of another host, only that the group has it.
   const direct = await L('host.connection', { host: home })
   assert.deepEqual([direct.known, typeof direct.endpoint, typeof direct.deviceToken], [true, 'string', 'string'])
-  assert.match((await L('host.connection', { host: 'desk' })).error, /reached only through/)
-  assert.match((await P('host.connection', { host: 'laptop' })).error, /reached only through/)
+  assert.deepEqual(await L('host.connection', { host: 'desk' }), { known: true, name: 'desk' })
+  assert.deepEqual(await P('host.connection', { host: 'laptop' }), { known: true, name: 'laptop' })
   assert.deepEqual(await L('host.connection', { host: 'nowhere' }), { known: false })
   // Closing by host ends the session there.
   await P('terminal.close', { terminal: 'beta@laptop' })
@@ -221,7 +223,7 @@ async function multiplexOn(rpc: Rpc) {
 test('a desktop attaches to any host\'s terminal through its own runtime, which relays through the primary', async (t) => {
   const profiles = await Promise.all([makeProfile(), makeProfile(), makeProfile()])
   t.after(() => Promise.all(profiles.map(destroyProfile)))
-  const [primary, laptop, desk] = await Promise.all(profiles.map((profile) => Frontend.start(profile)))
+  const [primary, laptop, desk] = await Promise.all(profiles.map((profile) => Frontend.start(profile, [], { ORC_CONFIG_DIR: join(profile, 'config') })))
   t.after(() => Promise.all([primary, laptop, desk].map((frontend) => frontend.kill('SIGKILL'))))
   const P: Rpc = primary.rpc.bind(primary), L: Rpc = laptop.rpc.bind(laptop), D: Rpc = desk.rpc.bind(desk)
   await P('host.rename', { name: 'home' })
@@ -263,6 +265,11 @@ test('a desktop attaches to any host\'s terminal through its own runtime, which 
   onLaptop.subscribe(3, 'nowhere@desk')
   await until(async () => onLaptop.error(3), 10_000, 'the refusal')
   assert.equal(onLaptop.error(3).code, 'terminal_not_found')
+
+  // A file dropped into another host's session is saved there, through the runtime (`host.call`).
+  const dropped = await L('host.call', { host: 'desk', method: 'attachment.save', params: { name: 'drop.txt', data: Buffer.from('dropped').toString('base64') } })
+  assert.ok(dropped.path.startsWith(join(profiles[2], 'config') + '/'), dropped.path)
+  assert.equal(await readFile(dropped.path, 'utf8'), 'dropped')
 
   // When its host goes away, an attached stream ends with the reason, and a new one is refused.
   await desk.kill('SIGKILL')

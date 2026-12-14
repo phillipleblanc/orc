@@ -46,7 +46,7 @@ final class TerminalMarkdownClickTests: XCTestCase {
         window.isReleasedWhenClosed = false
         window.contentView = terminal; window.makeKeyAndOrderFront(nil)
         defer {
-            MarkdownWindowController.documents[document]?.close()
+            MarkdownWindowController.documents[.init(url: document)]?.close()
             terminal.detach(); window.close()
         }
         try await waitFor { FileManager.default.fileExists(atPath: ready.path) }
@@ -65,8 +65,8 @@ final class TerminalMarkdownClickTests: XCTestCase {
         for modifiers: NSEvent.ModifierFlags in [[], .command] {
             try clearEvents()
             click(x: 20, modifiers: modifiers)
-            try await waitFor { MarkdownWindowController.documents[document]?.model.document != nil }
-            let controller = try XCTUnwrap(MarkdownWindowController.documents[document])
+            try await waitFor { MarkdownWindowController.documents[.init(url: document)]?.model.document != nil }
+            let controller = try XCTUnwrap(MarkdownWindowController.documents[.init(url: document)])
             XCTAssertEqual(controller.model.mode, .rendered)
             XCTAssertEqual(controller.model.fragment, "details")
             XCTAssertNil(controller.model.error)
@@ -81,14 +81,14 @@ final class TerminalMarkdownClickTests: XCTestCase {
         try await waitFor { received().contains("m") }
         XCTAssertTrue(received().contains("\u{1b}[<0;"), "The original press must be replayed for selection")
         XCTAssertTrue(received().contains("\u{1b}[<32;"), "The drag must reach the terminal application")
-        XCTAssertNil(MarkdownWindowController.documents[document])
+        XCTAssertNil(MarkdownWindowController.documents[.init(url: document)])
 
         for (x, count) in [(CGFloat(160), 1), (CGFloat(500), 1), (CGFloat(20), 2)] {
             try clearEvents()
             click(x: x, count: count)
             try await waitFor { received().contains("m") }
             XCTAssertTrue(received().contains("\u{1b}[<0;"))
-            XCTAssertNil(MarkdownWindowController.documents[document], "Web links, ordinary text, and double-click selection must retain terminal handling")
+            XCTAssertNil(MarkdownWindowController.documents[.init(url: document)], "Web links, ordinary text, and double-click selection must retain terminal handling")
         }
     }
 }

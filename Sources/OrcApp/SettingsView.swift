@@ -36,7 +36,7 @@ struct SettingsView: View {
                 if let unregistered { Text("\(unregistered) (not registered)").tag(unregistered) }
             }
             Section {
-                Text("New Session, `orc new` and the session picker start new sessions with these. Saved in \(HostData.configurationLocation).")
+                Text("New Session, `orc new` and the session picker start new sessions with these. Saved in \(OrcConfiguration.file.path).")
                     .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                 if let error { Text(error).font(.callout).foregroundStyle(.red).textSelection(.enabled) }
             }
@@ -101,17 +101,17 @@ struct SettingsView: View {
         .onChange(of: model.workspaces) { _, _ in Task { await load() } }
         .onChange(of: agent) { _, value in
             guard let stored, value != stored.agent else { return }
-            Task { await save { try await HostData.setDefaultSessionType(value) } }
+            Task { await save { try OrcConfiguration.setDefaultSessionType(value) } }
         }
         .onChange(of: project) { _, value in
             guard let stored, value != stored.project else { return }
-            Task { await save { try await HostData.setDefaultProject(value.isEmpty ? nil : value) } }
+            Task { await save { try OrcConfiguration.setDefaultProject(value.isEmpty ? nil : value) } }
         }
     }
 
     private func load() async {
         do {
-            let config = try await HostData.configuration()
+            let config = try OrcConfiguration.load()
             let resolved = config.defaultProject.isEmpty ? nil : try? SessionCreationDefaults.project(config.defaultProject, in: model.workspaces)
             let tag = config.defaultProject.isEmpty ? "" : resolved.map { "id:" + $0.id } ?? config.defaultProject
             unregistered = !config.defaultProject.isEmpty && resolved == nil ? config.defaultProject : nil

@@ -132,7 +132,7 @@ public struct SessionService {
     public init() {}
     /// This runtime's sessions, or with `hosts` every host's in its group, where only another host's carry `host`.
     public func list(hosts: Bool = false) async throws -> SessionListing {
-        let listing: SessionListing = try decode(await RuntimeRPC.call("terminal.list", hosts ? ["limit": 10000, "hosts": true] : ["limit": 10000]))
+        let listing: SessionListing = try decode(await LocalRPC.call("terminal.list", hosts ? ["limit": 10000, "hosts": true] : ["limit": 10000]))
         guard let own = listing.host else { return listing }
         let terminals = listing.terminals.map { session -> Session in
             guard session.host == own else { return session }
@@ -144,25 +144,22 @@ public struct SessionService {
     }
     /// The projects of every other host in this runtime's group.
     public func hostProjects() async throws -> [HostProject] {
-        let result = try await RuntimeRPC.call("repo.list", ["hosts": true])
+        let result = try await LocalRPC.call("repo.list", ["hosts": true])
         let own = result["host"] as? String
         return try decode(result["repos"] ?? [], as: [HostProject].self).filter { $0.host != nil && $0.host != own }
     }
     public func workspaces() async throws -> [Workspace] {
-        let result = try await RuntimeRPC.call("worktree.list", ["limit": 10000])
+        let result = try await LocalRPC.call("worktree.list", ["limit": 10000])
         return try decode(result["worktrees"] ?? [])
     }
-    /// A folder on the runtime's Mac; the runtime checks another Mac's folders itself.
+    /// A folder on this Mac.
     public func registerProject(at directory: URL) async throws -> Workspace {
-        var path = directory.standardizedFileURL
-        if RuntimeHost.current.remote == nil {
-            path = path.resolvingSymlinksInPath()
-            var isDirectory: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: path.path, isDirectory: &isDirectory), isDirectory.boolValue else {
-                throw OrcError("Choose an existing project directory.")
-            }
+        let path = directory.standardizedFileURL.resolvingSymlinksInPath()
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path.path, isDirectory: &isDirectory), isDirectory.boolValue else {
+            throw OrcError("Choose an existing project directory.")
         }
-        _ = try await RuntimeRPC.call("repo.add", ["path": path.path], timeout: 60)
+        _ = try await LocalRPC.call("repo.add", ["path": path.path], timeout: 60)
         let projects = try await workspaces()
         guard let project = projects.first(where: { $0.path == path.path && ($0.hostId == nil || $0.hostId == "local") }) else {
             throw OrcError("The runtime accepted project registration but has not listed it yet. Check `orc projects` before trying again.")
@@ -176,7 +173,7 @@ public struct SessionService {
         if let command, !command.isEmpty { params["command"] = command }
         if !mcp.isEmpty { params["mcp"] = mcp }
         if let host { params["host"] = host }
-        let response = try await RuntimeRPC.call("terminal.create", params, timeout: 60)
+        let response = try await LocalRPC.call("terminal.create", params, timeout: 60)
         guard let handle = (response["terminal"] as? [String: Any])?["handle"] as? String else {
             throw OrcError("The runtime did not return the created session. Check `orc list` before retrying.")
         }
@@ -184,20 +181,20 @@ public struct SessionService {
     }
     /// Renaming changes the session's identity; the runtime moves its notes with it.
     public func rename(handle: String, name: String) async throws {
-        _ = try await RuntimeRPC.call("terminal.rename", ["terminal": handle, "title": try validatedName(name)])
+        _ = try await LocalRPC.call("terminal.rename", ["terminal": handle, "title": try validatedName(name)])
     }
     /// Marks an agent as waiting on something, or clears the mark.
     public func markWaiting(handle: String, _ waiting: Bool) async throws {
-        _ = try await RuntimeRPC.call("terminal.markWaiting", ["terminal": handle, "waiting": waiting])
+        _ = try await LocalRPC.call("terminal.markWaiting", ["terminal": handle, "waiting": waiting])
     }
     /// The optional MCP configs of a project (`.mcp/NAME.json`) that an agent can add to its own servers.
     public func mcpConfigs(worktree: String, host: String? = nil) async throws -> [McpConfig] {
-        try decode(await RuntimeRPC.call("mcp.list", host.map { ["project": worktree, "host": $0] } ?? ["project": worktree])["configs"] ?? [])
+        try decode(await LocalRPC.call("mcp.list", host.map { ["project": worktree, "host": $0] } ?? ["project": worktree])["configs"] ?? [])
     }
     /// The notifications sessions asked Orc to show since `cursor`, and the cursor to ask from next. Without a cursor,
     /// or with one from an earlier frontend, the newest few, which arrived while Orc was closed.
     public func notifications(after cursor: NotificationCursor?) async throws -> (notifications: [SessionNotification], cursor: NotificationCursor) {
-        let result = try await RuntimeRPC.call("notify.since", cursor.map { ["after": $0.latest] } ?? [:])
+        let result = try await LocalRPC.call("notify.since", cursor.map { ["after": $0.latest] } ?? [:])
         guard let runtimeId = result["runtimeId"] as? String, let latest = result["latest"] as? Int else {
             throw OrcError("The runtime returned no notification cursor.")
         }
@@ -206,11 +203,11 @@ public struct SessionService {
     }
     /// Ends the session and the program running in it. A closed agent session can be reopened.
     public func close(handle: String) async throws {
-        _ = try await RuntimeRPC.call("terminal.close", ["terminal": handle])
+        _ = try await LocalRPC.call("terminal.close", ["terminal": handle])
     }
     /// Ends a session and starts it again under its name; an agent continues its conversation. Returns the new handle.
     public func restart(handle: String) async throws -> String {
-        let result = try await RuntimeRPC.call("terminal.restart", ["terminal": handle], timeout: 60)
+        let result = try await LocalRPC.call("terminal.restart", ["terminal": handle], timeout: 60)
         guard let restarted = (result["restart"] as? [String: Any])?["handle"] as? String else {
             throw OrcError("The runtime did not return the restarted session. Check `orc list` before retrying.")
         }

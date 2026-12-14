@@ -9,9 +9,9 @@ private extension TerminalTheme {
     var warning: Color { isDark ? .orange : Color(red: 0.69, green: 0.34, blue: 0) }
 }
 
-/// A device in the Devices sheet: a phone's or a computer's grant to use this Mac, or a Mac this one shows.
+/// A device in the Devices sheet: a phone's or a computer's grant to use this Mac.
 struct DeviceRow: Identifiable, Equatable {
-    enum Kind: Equatable { case phone, computer, mac }
+    enum Kind: Equatable { case phone, computer }
     let id: String
     let kind: Kind
     let name: String
@@ -19,14 +19,12 @@ struct DeviceRow: Identifiable, Equatable {
     /// When it last connected, which is when its connection began while it is connected; nil until it first connects.
     var lastSeen: Date? = nil
     var connected = false
-    /// Where a Mac this one shows is reached.
-    var endpoint: String? = nil
 }
 
-/// The sheet's groups of devices, in order: using this Mac now, used it this month, not for longer, links not used
-/// yet, and the Macs this one shows.
+/// The sheet's groups of devices, in order: using this Mac now, used it this month, not for longer, and links not used
+/// yet.
 enum DeviceBand: CaseIterable, Identifiable {
-    case connected, recent, stale, waiting, macs
+    case connected, recent, stale, waiting
     var id: Self { self }
 
     /// A device unseen for longer than this is stale.
@@ -38,11 +36,10 @@ enum DeviceBand: CaseIterable, Identifiable {
         case .recent: "Seen this month"
         case .stale: "Not seen in 30 days"
         case .waiting: "Waiting to pair"
-        case .macs: "Macs this Mac shows"
         }
     }
 
-    static func groups(phones: [PhoneDevice], computers: [DesktopDevice], hosts: [RemoteHost], now: Date) -> [DeviceGroup] {
+    static func groups(phones: [PhoneDevice], computers: [DesktopDevice], now: Date) -> [DeviceGroup] {
         let date = { (milliseconds: Double) in milliseconds > 0 ? Date(timeIntervalSince1970: milliseconds / 1000) : nil }
         let grants = phones.map { DeviceRow(id: $0.id, kind: .phone, name: $0.name, pairedAt: date($0.pairedAt), lastSeen: date($0.lastSeenAt), connected: $0.connected) }
             + computers.map { DeviceRow(id: $0.id, kind: .computer, name: $0.name, pairedAt: date($0.pairedAt), lastSeen: date($0.lastSeenAt), connected: $0.connected) }
@@ -51,15 +48,11 @@ enum DeviceBand: CaseIterable, Identifiable {
             guard let seen = row.lastSeen else { return .waiting }
             return now.timeIntervalSince(seen) > staleAfter ? .stale : .recent
         }
-        var groups = [DeviceBand.connected, .recent, .stale, .waiting].compactMap { group -> DeviceGroup? in
+        return allCases.compactMap { group -> DeviceGroup? in
             let rows = grants.filter { band(of: $0) == group }
                 .sorted { ($0.lastSeen ?? $0.pairedAt ?? .distantPast) > ($1.lastSeen ?? $1.pairedAt ?? .distantPast) }
             return rows.isEmpty ? nil : DeviceGroup(band: group, rows: rows)
         }
-        if !hosts.isEmpty {
-            groups.append(DeviceGroup(band: .macs, rows: hosts.map { DeviceRow(id: $0.id, kind: .mac, name: $0.name, endpoint: $0.endpoint) }))
-        }
-        return groups
     }
 }
 
@@ -69,27 +62,19 @@ struct DeviceGroup: Identifiable, Equatable {
     var id: DeviceBand { band }
 }
 
-/// Phones and computers paired with this Mac and the Macs it shows, loaded from the runtime and Orc's saved hosts.
+/// Phones and computers paired with this Mac, and its group of hosts, loaded from the runtime.
 @MainActor final class DevicesModel: ObservableObject {
     @Published private(set) var phones: PhonePairingStatus?
     @Published private(set) var computers: DesktopPairingStatus?
-    @Published private(set) var hosts: [RemoteHost] = []
     /// What other hosts of this Mac's group may start on it; nil on a runtime without a say over it.
     @Published private(set) var commands: HostCommandSettings?
-    /// This Mac's group of hosts; nil when Orc shows another Mac.
+    /// This Mac's group of hosts; nil until the runtime says.
     @Published private(set) var group: HostGroup?
     @Published private(set) var loaded = false
     @Published var error: String?
-    /// The Mac Orc shows, when it is another one; phones and computers are paired on the Mac whose runtime it is.
-    let shownMac: RemoteHost?
-
-    init(shownMac: RemoteHost? = HostSelection.current) {
-        self.shownMac = shownMac
-        hosts = (try? RemoteHosts.list()) ?? []
-    }
 
     func groups(now: Date) -> [DeviceGroup] {
-        DeviceBand.groups(phones: phones?.devices ?? [], computers: computers?.devices ?? [], hosts: hosts, now: now)
+        DeviceBand.groups(phones: phones?.devices ?? [], computers: computers?.devices ?? [], now: now)
     }
 
     /// Whether this Mac is in a group or another host has asked something of it.
@@ -101,8 +86,6 @@ struct DeviceGroup: Identifiable, Equatable {
     var pairedCount: Int { (phones?.devices.filter(\.isPaired).count ?? 0) + (computers?.devices.filter(\.isPaired).count ?? 0) }
 
     func refresh(quiet: Bool = false) async {
-        hosts = (try? RemoteHosts.list()) ?? []
-        guard shownMac == nil else { loaded = true; return }
         do {
             async let phoneStatus = PhonePairingService.status()
             async let computerStatus = DesktopPairingService.status()
@@ -129,7 +112,7 @@ struct DeviceGroup: Identifiable, Equatable {
         do { commands = try await HostCommandsService.answer(approval.id, allow: allow) } catch { self.error = error.localizedDescription }
     }
 
-    /// Revokes phones' and computers' grants, and forgets Macs this one shows.
+    /// Revokes phones' and computers' grants.
     func remove(_ rows: [DeviceRow]) async {
         error = nil
         do {
@@ -137,7 +120,6 @@ struct DeviceGroup: Identifiable, Equatable {
                 switch row.kind {
                 case .phone: try await PhonePairingService.revoke(deviceId: row.id)
                 case .computer: try await DesktopPairingService.revoke(deviceId: row.id)
-                case .mac: try RemoteHosts.remove(row.id)
                 }
             }
         } catch { self.error = error.localizedDescription }
@@ -145,9 +127,10 @@ struct DeviceGroup: Identifiable, Equatable {
     }
 }
 
-/// The Devices sheet: what uses this Mac, ordered by when it last did, and pairing phones, computers and other Macs.
+/// The Devices sheet: this Mac's group of hosts, what uses this Mac, ordered by when it last did, and pairing phones and
+/// computers.
 struct DevicesView: View {
-    enum Pane: String, Identifiable { case list, phone, computer, connect, addHost; var id: Self { self } }
+    enum Pane: String, Identifiable { case list, phone, computer, addHost; var id: Self { self } }
 
     let theme: TerminalTheme
     /// Runs an `orc host` command in a session of its own and shows it; nil where Orc cannot.
@@ -173,7 +156,6 @@ struct DevicesView: View {
             case .list: DeviceList(model: model, theme: theme, open: open, perform: run.map { _ in perform }, done: { dismiss() })
             case .phone: PairPhonePane(model: model, theme: theme, resume: resume != nil, back: showList, done: { dismiss() })
             case .computer: PairComputerPane(model: model, theme: theme, resume: resume, back: showList, done: { dismiss() })
-            case .connect: ConnectMacPane(model: model, theme: theme, back: showList, done: { dismiss() })
             case .addHost: AddHostPane(model: model, theme: theme, perform: run.map { _ in perform }, back: showList, done: { dismiss() })
             }
         }
@@ -278,10 +260,6 @@ private struct Removal: Identifiable {
             title = "Revoke \(rows.count) devices not seen in 30 days?"
             message = "They can't reach this Mac again until you pair them again."
             action = "Revoke \(rows.count)"
-        } else if row.kind == .mac {
-            title = "Forget \(row.name)?"
-            message = "Orc removes its link from this Mac. Revoke this Mac's access on \(row.name) too, in its Devices sheet."
-            action = "Forget"
         } else {
             title = row.kind == .phone ? "Revoke this phone?" : "Revoke \(row.name)?"
             message = "It disconnects now, and can't reach this Mac again until you pair it again."
@@ -328,10 +306,6 @@ private struct DeviceList: View {
                                                     configure: { host, policy in Task { await model.setPolicy(policy, for: host) } },
                                                     answer: { approval, allow in Task { await model.answer(approval, allow: allow) } })
                             }
-                            if let shown = model.shownMac {
-                                Text("Phones and computers pair with the Mac whose sessions Orc shows; \(shown.name)'s are in its own Devices sheet.")
-                                    .font(.caption).foregroundStyle(theme.secondaryText).padding(.horizontal, 8).padding(.top, 14)
-                            }
                         }
                         .padding(.horizontal, 12).padding(.bottom, 16)
                     }
@@ -344,25 +318,23 @@ private struct DeviceList: View {
     }
 
     private var subtitle: String {
-        if let shown = model.shownMac { return "Orc shows \(shown.name)" }
         guard model.phones != nil else { return "" }
         return "\(model.connectedCount) connected · \(model.pairedCount) paired"
     }
 
     private var pairMenu: some View {
         Menu {
-            if model.shownMac == nil {
-                Button("Pair a Phone…") { open(.phone, nil) }
-                Button("Pair a Computer…") { open(.computer, nil) }
+            Button("Pair a Phone…") { open(.phone, nil) }
+            Button("Pair a Computer…") { open(.computer, nil) }
+            if perform != nil {
                 Divider()
-                if perform != nil { Button("Add a Linux Host…") { open(.addHost, nil) } }
+                Button("Add a Linux Host…") { open(.addHost, nil) }
             }
-            Button("Connect to a Mac…") { open(.connect, nil) }
         } label: {
             Label("Pair", systemImage: "plus")
         }
         .menuStyle(.button).fixedSize()
-        .help("Pair a phone or a computer with this Mac, add a Linux host to its group, or connect to another Mac")
+        .help("Pair a phone or a computer with this Mac, or add a Linux host to its group")
     }
 
     private func band(_ group: DeviceGroup, now: Date) -> some View {
@@ -380,7 +352,7 @@ private struct DeviceList: View {
             }
             .padding(.horizontal, 8).padding(.top, 16).padding(.bottom, 4)
             ForEach(group.rows) { row in
-                DeviceRowView(row: row, theme: theme, now: now, shown: model.shownMac?.id == row.id, open: open,
+                DeviceRowView(row: row, theme: theme, now: now, open: open,
                               remove: { removal = Removal([$0]) }, discard: { row in Task { await model.remove([row]) } })
             }
         }
@@ -390,17 +362,11 @@ private struct DeviceList: View {
         VStack(spacing: 12) {
             Image(systemName: "laptopcomputer.and.iphone").font(.system(size: 30)).foregroundStyle(theme.secondaryText)
             Text("No devices yet").font(.system(size: 15, weight: .semibold))
-            Text(model.shownMac == nil
-                 ? "Pair your phone to watch and type into sessions away from your desk, or a computer to use this Mac's sessions there."
-                 : "Connect to another Mac to show its sessions here.")
+            Text("Pair your phone to watch and type into sessions away from your desk, or a computer to use this Mac's sessions there.")
                 .multilineTextAlignment(.center).foregroundStyle(theme.secondaryText).frame(maxWidth: 380)
             HStack {
-                if model.shownMac == nil {
-                    Button("Pair a Phone…") { open(.phone, nil) }
-                    Button("Pair a Computer…") { open(.computer, nil) }
-                } else {
-                    Button("Connect to a Mac…") { open(.connect, nil) }
-                }
+                Button("Pair a Phone…") { open(.phone, nil) }
+                Button("Pair a Computer…") { open(.computer, nil) }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -598,7 +564,6 @@ private struct DeviceRowView: View {
     let row: DeviceRow
     let theme: TerminalTheme
     let now: Date
-    let shown: Bool
     let open: (DevicesView.Pane, DeviceRow?) -> Void
     /// Asks before taking a device's access away.
     let remove: (DeviceRow) -> Void
@@ -620,7 +585,7 @@ private struct DeviceRowView: View {
                     Image(systemName: "ellipsis").frame(width: 22, height: 20).contentShape(Rectangle())
                 }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                .help(shown ? "Show This Mac before forgetting \(row.name)" : row.kind == .mac ? "Forget \(row.name)" : "Revoke \(row.name)'s access")
+                .help("Revoke \(row.name)'s access")
                 .accessibilityLabel("More for \(row.name)")
             } else {
                 Color.clear.frame(width: 22, height: 20)
@@ -633,18 +598,16 @@ private struct DeviceRowView: View {
         .accessibilityElement(children: .contain)
     }
 
-    /// A paired device or a Mac this one shows; a link waiting to pair is discarded from its row instead.
-    private var removable: Bool { row.lastSeen != nil || row.kind == .mac }
+    /// A paired device; a link waiting to pair is discarded from its row instead.
+    private var removable: Bool { row.lastSeen != nil }
 
     @ViewBuilder private var actions: some View {
-        if row.kind == .mac, !shown {
-            Button("Show \(row.name)") { HostSelection.switchTo(try? RemoteHosts.load(row.id)) }
-        } else if row.lastSeen == nil {
+        if row.lastSeen == nil {
             Button(row.kind == .phone ? "Show Code" : "Copy Link") { open(row.kind == .phone ? .phone : .computer, row) }
             Button("Discard") { discard(row) }
         }
         if removable {
-            Button(row.kind == .mac ? "Forget…" : "Revoke…", role: .destructive) { remove(row) }.disabled(shown)
+            Button("Revoke…", role: .destructive) { remove(row) }
         }
     }
 
@@ -654,19 +617,11 @@ private struct DeviceRowView: View {
         switch row.kind {
         case .phone: return (["View and type"] + [issued].compactMap { $0 }).joined(separator: " · ")
         case .computer: return (["Full control"] + [issued].compactMap { $0 }).joined(separator: " · ")
-        case .mac: return row.endpoint.flatMap { URLComponents(string: $0)?.host } ?? ""
         }
     }
 
     @ViewBuilder private var trailing: some View {
-        if row.kind == .mac {
-            if shown {
-                Text("Showing").font(.system(size: 12)).foregroundStyle(theme.secondaryText)
-            } else {
-                Button("Show") { HostSelection.switchTo(try? RemoteHosts.load(row.id)) }
-                    .controlSize(.small).help("Orc reopens showing \(row.name)'s sessions")
-            }
-        } else if row.connected, let seen = row.lastSeen {
+        if row.connected, let seen = row.lastSeen {
             HStack(spacing: 6) {
                 Circle().fill(.green).frame(width: 7, height: 7)
                 Text("since " + DeviceDates.since(seen, now: now)).font(.system(size: 12))
@@ -874,7 +829,7 @@ private struct PairComputerPane: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            DevicesHeader(theme: theme, title: "Pair a Computer", subtitle: "Orc on another Mac, or Orc for Windows", back: back) { DoneButton(done: done) }
+            DevicesHeader(theme: theme, title: "Pair a Computer", subtitle: "Orc for Windows", back: back) { DoneButton(done: done) }
             Hairline(theme: theme)
             if paired {
                 Paired(theme: theme, title: "\(trimmedName) paired", detail: "It's listed under Connected now.", action: "Show Devices", perform: back)
@@ -896,7 +851,7 @@ private struct PairComputerPane: View {
                     Hairline(theme: theme)
                     if let offer {
                         Label("Link copied", systemImage: "checkmark.circle.fill").foregroundStyle(.green).font(.system(size: 13, weight: .semibold))
-                        Text("In Orc on that computer, choose Host › Connect to a Mac… (on Windows, the Host page) and paste the link.")
+                        Text("In Orc for Windows, open the Host page and paste the link.")
                             .fixedSize(horizontal: false, vertical: true)
                         HStack {
                             Button("Copy Again") { copy(offer) }
@@ -944,71 +899,6 @@ private struct PairComputerPane: View {
             offer = created
             await model.refresh(quiet: true)
         } catch { offer = nil; self.error = error.localizedDescription }
-    }
-}
-
-private struct ConnectMacPane: View {
-    @ObservedObject var model: DevicesModel
-    let theme: TerminalTheme
-    let back: () -> Void
-    let done: () -> Void
-    @State private var link = ""
-    @State private var name = ""
-    /// Whether the name was typed, rather than taken from the link.
-    @State private var named = false
-    @State private var working = false
-    @State private var error: String?
-    @State private var connected: RemoteHost?
-    private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            DevicesHeader(theme: theme, title: "Connect to a Mac", subtitle: "Show another Mac's sessions here", back: back) { DoneButton(done: done) }
-            Hairline(theme: theme)
-            if let connected {
-                Paired(theme: theme, title: "Paired with \(connected.name)", detail: "Orc reopens showing its sessions. Choose This Mac in the Host menu to come back.",
-                       action: "Show \(connected.name)") { HostSelection.switchTo(connected) }
-            } else {
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("In Orc on the other Mac, choose Devices…, then Pair › Pair a Computer…, and copy its link. Paste it here.")
-                        .fixedSize(horizontal: false, vertical: true)
-                    Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 10) {
-                        GridRow {
-                            Text("Link").gridColumnAlignment(.trailing)
-                            SecureField("Pairing link", text: $link).textFieldStyle(.roundedBorder).accessibilityIdentifier("host-link")
-                        }
-                        GridRow {
-                            Text("Name")
-                            TextField("The other Mac's name", text: Binding(get: { name }, set: { name = $0; named = true }))
-                                .textFieldStyle(.roundedBorder).frame(maxWidth: 260).accessibilityIdentifier("host-name")
-                        }
-                    }
-                    Label("The link gives full control of that Mac's sessions. Orc keeps it on this Mac, readable only by you.", systemImage: "lock")
-                        .font(.caption).foregroundStyle(theme.secondaryText).fixedSize(horizontal: false, vertical: true)
-                    if let error { DeviceError(theme: theme, message: error) }
-                    HStack(spacing: 12) {
-                        Button(working ? "Connecting…" : "Connect") { Task { await connect() } }
-                            .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
-                            .disabled(working || link.isEmpty || trimmedName.isEmpty)
-                        Text("Checks that the Mac answers before Orc saves the link.").font(.caption).foregroundStyle(theme.secondaryText)
-                    }
-                }
-                .padding(20).disabled(working)
-            }
-        }
-        .onChange(of: link) { _, value in
-            error = nil
-            if !named, let pairing = try? Pairing.parse(value) { name = RemoteHost.suggestedName(endpoint: pairing.endpoint) }
-        }
-    }
-
-    private func connect() async {
-        working = true; error = nil
-        defer { working = false }
-        do {
-            connected = try RemoteHosts.save(try await RemoteHosts.verify(link: link, name: trimmedName))
-            await model.refresh(quiet: true)
-        } catch { self.error = error.localizedDescription }
     }
 }
 

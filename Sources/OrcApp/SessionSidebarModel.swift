@@ -92,18 +92,18 @@ struct SessionSidebarHeader: View {
     }
 }
 
-/// Where the sessions' order is kept: by the runtime, which Rex's tabs and other Macs showing its sessions share.
+/// Where the sessions' order is kept: by the runtime, which Rex's tabs share.
 struct SessionOrderStore {
     var load: () async throws -> [String]
     var save: ([String]) async throws -> Void
 
     static let runtime = SessionOrderStore(
-        load: { try await RuntimeRPC.call("session.order.get")["keys"] as? [String] ?? [] },
-        save: { _ = try await RuntimeRPC.call("session.order.set", ["keys": $0]) })
+        load: { try await LocalRPC.call("session.order.get")["keys"] as? [String] ?? [] },
+        save: { _ = try await LocalRPC.call("session.order.set", ["keys": $0]) })
 }
 
-/// The sessions' order, read again every two seconds, as it also changes in Rex and on other Macs. A drag shows at
-/// once and is saved after.
+/// The sessions' order, read again every two seconds, as it also changes in Rex. A drag shows at once and is saved
+/// after.
 @MainActor final class SessionSidebarModel: ObservableObject {
     @Published private(set) var order = SessionSidebarOrder()
     @Published private(set) var error: String?

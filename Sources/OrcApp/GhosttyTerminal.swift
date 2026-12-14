@@ -425,7 +425,7 @@ struct TerminalHost: NSViewRepresentable {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
     func openMarkdownLink(_ value: String) -> Bool {
         guard let url = URL(string: value) else { return false }
-        return MarkdownWindowController.open(url, relativeTo: URL(fileURLWithPath: session.worktreePath, isDirectory: true))
+        return MarkdownWindowController.open(url, relativeTo: URL(fileURLWithPath: session.worktreePath, isDirectory: true), host: session.host)
     }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -443,8 +443,7 @@ struct TerminalHost: NSViewRepresentable {
         // The native app owns navigation; its terminal stays bound to this session.
         // An embedded Ghostty PTY is not its parent process's Herdr pane.
         let command = shellDirectory != nil ? nil : commandOverride ?? ("/usr/bin/env -u HERDR_ENV -u HERDR_PANE_ID -u HERDR_BIN_PATH -u HERDR_SOCKET_PATH -u HERDR_AGENT "
-            + shellQuote(cli) + " attach " + shellQuote(session.address) + " --no-session-switch --client-id " + shellQuote(viewerID) + " --viewport-ownership"
-            + (RuntimeHost.current.remote.map { " --host " + shellQuote($0.id) } ?? ""))
+            + shellQuote(cli) + " attach " + shellQuote(session.address) + " --no-session-switch --client-id " + shellQuote(viewerID) + " --viewport-ownership")
         (shellDirectory ?? FileManager.default.homeDirectoryForCurrentUser.path).withCString { directory in
             config.working_directory = directory
             if let command {
@@ -618,10 +617,10 @@ struct TerminalHost: NSViewRepresentable {
         let files: [DroppedFile]
         do { files = try TerminalFileDrop.load(sender.draggingPasteboard) } catch { showDropError(error); return false }
         window?.makeFirstResponder(self)
-        // Another Mac's session gets copies saved there, which takes a moment.
+        // Another host's session gets copies saved there, which takes a moment.
         Task { @MainActor in
             do {
-                for text in try await TerminalFileDrop.typed(files) {
+                for text in try await TerminalFileDrop.typed(files, host: session.host) {
                     if let surface { text.withCString { ghostty_surface_text(surface, $0, UInt(text.utf8.count)) } }
                 }
             } catch { showDropError(error) }
@@ -690,7 +689,7 @@ struct TerminalHost: NSViewRepresentable {
         let value = hoveredLink
         ghostty_surface_mouse_pos(surface, point.x, point.y, mods(event.modifierFlags))
         guard let value, let url = URL(string: value) else { return nil }
-        return MarkdownFileLink(url, relativeTo: URL(fileURLWithPath: session.worktreePath, isDirectory: true))
+        return MarkdownFileLink(url, relativeTo: URL(fileURLWithPath: session.worktreePath, isDirectory: true), host: session.host)
     }
     override func scrollWheel(with event: NSEvent) {
         guard let surface else { return }

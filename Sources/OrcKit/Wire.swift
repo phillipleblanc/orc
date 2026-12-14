@@ -34,8 +34,6 @@ struct RequestNotSent: LocalizedError {
     private var task: URLSessionWebSocketTask?
     private let session: URLSession
     private let pairing: Pairing
-    /// Another Mac this one views, or nil for this Mac's own runtime, found through its metadata.
-    private let host: RemoteHost?
     private let crypto: NaClChannel
     private var receiving: Task<Void, Never>?
     private var pending: [String: CheckedContinuation<[String: Any], Error>] = [:]
@@ -47,15 +45,9 @@ struct RequestNotSent: LocalizedError {
     public var onBinary: ((Data) -> Void)?
     public var onClose: ((Error?) -> Void)?
 
-    public convenience init(pairing: Pairing) throws {
-        try self.init(pairing: pairing, host: nil)
-    }
-    public convenience init(host: RemoteHost) throws {
-        try self.init(pairing: host.pairing, host: host)
-    }
-    private init(pairing: Pairing, host: RemoteHost?) throws {
+    /// This Mac's runtime, found through its metadata.
+    public init(pairing: Pairing) throws {
         self.pairing = pairing
-        self.host = host
         crypto = try NaClChannel(peerKey: Data(base64Encoded: pairing.publicKeyB64) ?? Data())
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 15
@@ -63,13 +55,7 @@ struct RequestNotSent: LocalizedError {
     }
     public var isClosed: Bool { closed }
     public func connect() async throws {
-        let endpoint: URL
-        if let host {
-            guard let url = URL(string: host.endpoint) else { throw OrcError("Invalid address for \(host.name).") }
-            endpoint = url
-        } else {
-            endpoint = try pairing.localEndpoint(metadata: try await RuntimeBootstrap.ensureRunning())
-        }
+        let endpoint = try pairing.localEndpoint(metadata: try await RuntimeBootstrap.ensureRunning())
         guard !closed, !Task.isCancelled else { throw OrcError("Connection was cancelled.") }
         let task = session.webSocketTask(with: endpoint)
         self.task = task
@@ -85,8 +71,7 @@ struct RequestNotSent: LocalizedError {
             try await sendJSON(["type": "e2ee_auth", "deviceToken": pairing.deviceToken])
             guard case .string(let encrypted) = try await task.receive(), let data = Data(base64Encoded: encrypted),
                   try jsonObject(crypto.open(data))["type"] as? String == "e2ee_authenticated" else {
-                throw OrcError(host.map { "\($0.name) refused this Mac. Pair it again from Orc's Host menu, with a new link from that Mac." }
-                    ?? "The runtime rejected this connection. Remove connection.json from Orc's configuration directory so Orc requests new access.")
+                throw OrcError("The runtime rejected this connection. Remove connection.json from Orc's configuration directory so Orc requests new access.")
             }
             receiving = Task { await receiveLoop() }
         } catch { close(); throw error }

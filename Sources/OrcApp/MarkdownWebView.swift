@@ -23,7 +23,7 @@ struct MarkdownWebView: NSViewRepresentable {
         configuration.websiteDataStore = .nonPersistent()
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.userContentController.add(context.coordinator, name: "markdownLink")
-        configuration.setURLSchemeHandler(MarkdownImageSchemeHandler(directory: document.url.deletingLastPathComponent()),
+        configuration.setURLSchemeHandler(MarkdownImageSchemeHandler(directory: document.url.deletingLastPathComponent(), host: document.host),
                                           forURLScheme: MarkdownImageLoader.scheme)
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = context.coordinator
@@ -71,9 +71,9 @@ struct MarkdownWebView: NSViewRepresentable {
             openLink(url)
         }
         private func openLink(_ url: URL) {
-            // Another Mac's files are not this Mac's to open.
-            let schemes = HostSelection.current == nil ? ["https", "http", "mailto", "file"] : ["https", "http", "mailto"]
-            if !MarkdownWindowController.open(url, relativeTo: parent.document.url.deletingLastPathComponent()),
+            // Another host's files are not this Mac's to open.
+            let schemes = parent.document.host == nil ? ["https", "http", "mailto", "file"] : ["https", "http", "mailto"]
+            if !MarkdownWindowController.open(url, relativeTo: parent.document.url.deletingLastPathComponent(), host: parent.document.host),
                schemes.contains(url.scheme?.lowercased() ?? "") {
                 NSWorkspace.shared.open(url)
             }
@@ -98,7 +98,7 @@ struct MarkdownWebView: NSViewRepresentable {
 @MainActor private final class MarkdownImageSchemeHandler: NSObject, WKURLSchemeHandler {
     let loader: MarkdownImageLoader
     private var tasks: [ObjectIdentifier: Task<Void, Never>] = [:]
-    init(directory: URL) { loader = MarkdownImageLoader(directory: directory) }
+    init(directory: URL, host: String?) { loader = MarkdownImageLoader(directory: directory, host: host) }
     func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
         let id = ObjectIdentifier(urlSchemeTask)
         let loader = self.loader

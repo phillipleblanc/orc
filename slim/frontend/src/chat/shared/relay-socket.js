@@ -1,6 +1,6 @@
 // The connection DurableAgent expects of its WebSocket to the worker, carried by a client that reaches the runtime with
-// requests and subscriptions, as the phone page's bridge and Orc.app's relay for another Mac's agents do: the
-// subscription as `durable.subscribe` under a lease this socket renews, and each other request as `durable.request`.
+// requests and subscriptions, as the phone page's bridge does: the subscription as `durable.subscribe` under a lease
+// this socket renews, and each other request as `durable.request`.
 // `relay` is `{ request(method, params) → Promise, subscribe(method, params, onEvent) → cancel }`; a subscription's last
 // event is `{ type: "end" }`.
 
