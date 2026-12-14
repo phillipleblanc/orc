@@ -77,9 +77,12 @@ orc list                                        # Every host's sessions, with a 
 orc agent send fix-ci@primary-name < msg.md     # NAME@HOST names a session on another host
 orc close fix-ci@primary-name
 orc agent spawn claude fix-ci --host primary-name --project spiceai < brief.md
+orc attach fix-ci@primary-name                  # Attach to a session on the primary
+orc new claude --host primary-name --project spiceai
+orc projects add /home/me/code/spiceai --host primary-name
 ```
 
-`--address` is how the new host reaches the primary. The link gives full control of the primary's sessions; join reads it from standard input when it is not given, to keep it out of your shell's history. A name only one other host has reaches that host's session, and a name this host has means its own; a name several other hosts have must say which. An unreachable host's sessions are listed as it last reported them, marked offline, and a message sent to one of them waits until the host is back. On a Linux host, the `orc` for agents also has `orc host` and `orc host invite`.
+`--address` is how the new host reaches the primary. The link gives full control of the primary's sessions; join reads it from standard input when it is not given, to keep it out of your shell's history. A name only one other host has reaches that host's session, and a name this host has means its own; a name several other hosts have must say which. An unreachable host's sessions are listed as it last reported them, marked offline, and a message sent to one of them waits until the host is back. A notification a session asks for with `orc notify` shows on every host, titled `SESSION@HOST`; one sent while a host was away shows when it is back. A member attaches to, starts sessions on and adds projects to its primary directly; another member's sessions are attached to from that member or from the primary. `--host` with `orc new` needs `--project`, a project of that host. On a Linux host, the `orc` for agents also has `orc host` and `orc host invite`.
 
 ## Rex
 

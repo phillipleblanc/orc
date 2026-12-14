@@ -11,6 +11,32 @@ import { destroyProfile, FRONTEND, Frontend, HOLDER, isolatedEnvironment, makePr
 const here = dirname(fileURLToPath(import.meta.url))
 const ORC = process.env.ORC_CLI ?? resolve(here, '../../../.build/debug/orc')
 const run = promisify(execFile)
+// Drives `orc attach TARGET` in a PTY: waits for it to attach, types a line, detaches with Ctrl-], and reports.
+const ATTACH = `
+import fcntl, json, os, pty, select, struct, sys, termios, time
+orc, target = sys.argv[1], sys.argv[2]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(orc, [orc, 'attach', target, '--no-session-switch'])
+fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 30, 100, 0, 0))
+def drain(seconds):
+    out, end = b'', time.time() + seconds
+    while time.time() < end:
+        ready, _, _ = select.select([fd], [], [], 0.1)
+        if ready:
+            try:
+                out += os.read(fd, 65536)
+            except OSError:
+                break
+    return out
+out = drain(4)
+os.write(fd, b'typed-through-attach\\r')
+out += drain(2)
+os.write(fd, b'\\x1d')
+out += drain(3)
+os.waitpid(pid, 0)
+print(json.dumps({'attached': b'Attaching to' in out, 'output': out[-1500:].decode('utf8', 'replace')}))
+`
 // The Swift CLI runs on macOS; a Linux machine that can see the Mac's folders could otherwise find the Mac's.
 const skip = process.platform !== 'darwin' ? 'the Orc CLI runs on macOS' : !existsSync(ORC) && `build the orc CLI (${ORC})`
 
@@ -34,7 +60,7 @@ async function runtime(t: { after: (fn: () => unknown) => void }) {
     child.on('close', (code) => code === 0 ? resolveRun(stdout) : reject(new Error(`orc ${args.join(' ')} exited ${code}: ${stderr}`)))
     child.stdin.end(input ?? '')
   })
-  return { profile, frontend, orc, rpc: frontend.rpc.bind(frontend) }
+  return { profile, env, frontend, orc, rpc: frontend.rpc.bind(frontend) }
 }
 
 test('the orc CLI joins a group, lists every host\'s sessions by host, and says when a message waits for a host', { skip }, async (t) => {
@@ -56,6 +82,29 @@ test('the orc CLI joins a group, lists every host\'s sessions by host, and says 
   assert.deepEqual(lines[0], ['SESSION', 'HOST', 'STATE', 'PROJECT'])
   assert.deepEqual(lines.slice(1).map(([name, host, state]) => [name, host, state]).sort(), [['alpha', home, 'running'], ['beta', 'laptop', 'running']])
   assert.match(await primary.orc(['host', 'list']), new RegExp(`${home}: the primary of a group\\n  laptop\\tmember\\tonline\\t1 sessions`))
+
+  // Projects and sessions on the primary, made from the laptop, and attaching to one there.
+  const remoteProject = join(primary.profile, 'remote-project')
+  await mkdir(remoteProject)
+  assert.match(await laptop.orc(['projects', 'add', remoteProject, '--host', home]), /Registered remote-project/)
+  assert.match(await laptop.orc(['projects', '--host', home]), /remote-project/)
+  const created = JSON.parse(await laptop.orc(['new', 'terminal', '--host', home, '--project', 'remote-project', '--name', 'remote-shell', '--json']))
+  assert.equal(created.attachCommand, `orc attach 'remote-shell@${home}'`)
+  await until(async () => (await laptop.orc(['list'])).includes(`remote-shell\t${home}\trunning`), 15_000, 'the laptop listing the new session on the primary')
+  const attached = JSON.parse(await new Promise<string>((resolveRun, reject) => {
+    const driver = spawn('/usr/bin/python3', ['-c', ATTACH, ORC, `remote-shell@${home}`], { env: laptop.env })
+    let out = ''
+    driver.stdout.on('data', (chunk) => { out += chunk })
+    driver.on('close', (code) => code === 0 ? resolveRun(out) : reject(new Error(`attach driver exited ${code}`)))
+  }))
+  assert.equal(attached.attached, true, `orc attach reached the primary's session: ${attached.output}`)
+  let lastScreen = ''
+  await until(async () => {
+    const { state } = await primary.rpc('slim.screen', { terminal: 'remote-shell' })
+    // Each cell of a screen line is its character, \u0001 and its attributes.
+    lastScreen = state.normal.map((line: string) => line.slice(1).split(';').map((cell) => cell.split('\u0001')[0]).join('')).join('\n')
+    return lastScreen.includes('typed-through-attach')
+  }, 10_000, 'the text typed through orc attach on the primary\'s screen', () => lastScreen)
 
   // A shell is not an agent: the message reaches the primary, whose agents refuse it.
   await assert.rejects(laptop.orc(['agent', 'send', `alpha@${home}`], 'hello'), /alpha is not an agent session/)

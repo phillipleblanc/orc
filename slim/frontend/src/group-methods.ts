@@ -60,6 +60,15 @@ export function addressedHandlers(group: Group, raw: Handlers, isLocal: (target:
       return group.forward(host, method, rest)
     }
   }
+  // A notification a session here asks for is shown on every host.
+  if (raw['notify.post']) {
+    const post = raw['notify.post']
+    wrapped['notify.post'] = async (params, context) => {
+      const result = await post(params, context) as { notification?: { session: string | null; message: string; at: number } }
+      if (result?.notification) group.share({ session: result.notification.session, message: result.notification.message, at: result.notification.at })
+      return result
+    }
+  }
   for (const [method, kind] of Object.entries(LISTS)) {
     const handler = raw[method]
     if (!handler) continue
@@ -80,6 +89,7 @@ export function groupAdminHandlers(group: Group, port: () => number): Handlers {
     'host.invite': (params) => group.invite(String(params.name ?? ''), String(params.address ?? ''), port()),
     'host.join': (params) => group.join(String(params.link ?? ''), String(params.name ?? '')),
     'host.rename': (params) => group.rename(String(params.name ?? '')),
+    'host.connection': (params) => group.connection(String(params.host ?? '')),
     'host.list': () => group.list()
   }
 }
@@ -91,7 +101,8 @@ export function groupHandlers(group: Group): { handlers: Handlers; streaming: Re
       'host.list': () => group.list(),
       'host.publish': (params, context: CallContext) => group.publish(params, context),
       'host.reply': (params, context: CallContext) => group.reply(params, context),
-      'host.forward': (params, context: CallContext) => group.relay(params, context)
+      'host.forward': (params, context: CallContext) => group.relay(params, context),
+      'host.notify': (params, context: CallContext) => group.notify(params, context)
     },
     streaming: {
       'host.link': (params, context, emit) => group.link(params, context, emit)

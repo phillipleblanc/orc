@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Another Mac's Orc runtime that this Mac shows: the access its `orc pair-computer` link granted, and the name it goes
@@ -28,6 +29,27 @@ public enum RemoteHosts {
         return try files.filter { $0.pathExtension == "json" }
             .map { try JSONDecoder().decode(RemoteHost.self, from: Data(contentsOf: $0)) }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    /// A host of this runtime's group that this Mac reaches directly: its primary, as a member does, with the
+    /// member's grant. Nil when the group has no host of that name; an error for one reached only through another.
+    public static func group(_ name: String) async throws -> RemoteHost? {
+        let result = try await LocalRPC.call("host.connection", ["host": name])
+        guard result["known"] as? Bool == true else { return nil }
+        if let error = result["error"] as? String { throw OrcError(error) }
+        guard let endpoint = result["endpoint"] as? String, let token = result["deviceToken"] as? String,
+              let key = result["publicKeyB64"] as? String else { throw OrcError("The runtime did not say how to reach \(name).") }
+        // A stable id per host name, for what Orc keeps about the host's sessions.
+        let digest = Array(SHA256.hash(data: Data("orc-group-host:\(name)".utf8)))
+        let id = UUID(uuid: (digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], (digest[6] & 0x0f) | 0x50, digest[7],
+                             (digest[8] & 0x3f) | 0x80, digest[9], digest[10], digest[11], digest[12], digest[13], digest[14], digest[15]))
+        return RemoteHost(id: id.uuidString, name: name, endpoint: endpoint, publicKeyB64: key, deviceToken: token)
+    }
+
+    /// A host by name: one of this runtime's group, or a Mac saved from a pairing link.
+    public static func named(_ name: String) async throws -> RemoteHost {
+        if let host = try await group(name) { return host }
+        return try load(name)
     }
 
     /// A saved host, by its id or its name.

@@ -77,6 +77,18 @@ test('runtimes in a group list each other\'s sessions, forward requests by host,
   // A name two other hosts have must say which; a name this runtime has is its own.
   await assert.rejects(L('terminal.send', { terminal: 'delta', text: 'x' }), { code: 'ambiguous' })
   assert.equal((await D('terminal.send', { terminal: 'delta', text: 'local' })).send.accepted, true)
+  // A notification a session asks for is shown on every host, under SESSION@HOST.
+  await D('notify.post', { name: 'gamma', message: 'desk finished' })
+  for (const [rpc, label] of [[L, 'laptop'], [P, 'primary']] as const) {
+    await until(async () => (await rpc('notify.since', {})).notifications.some((note: any) => note.session === 'gamma@desk' && note.message === 'desk finished') ? true : null,
+      10_000, `the ${label} showing the desk's notification`)
+  }
+  // A member reaches the primary directly; another member only through it.
+  const direct = await L('host.connection', { host: home })
+  assert.deepEqual([direct.known, typeof direct.endpoint, typeof direct.deviceToken], [true, 'string', 'string'])
+  assert.match((await L('host.connection', { host: 'desk' })).error, /reached only through/)
+  assert.match((await P('host.connection', { host: 'laptop' })).error, /reached only through/)
+  assert.deepEqual(await L('host.connection', { host: 'nowhere' }), { known: false })
   // Closing by host ends the session there.
   await P('terminal.close', { terminal: 'beta@laptop' })
   await until(async () => (await L('terminal.list')).terminals.length === 0, 10_000, 'beta closed on the laptop')
@@ -88,8 +100,12 @@ test('runtimes in a group list each other\'s sessions, forward requests by host,
   const queued = await L('agent.send', { to: 'epsilon@desk', text: 'while you were away' })
   assert.deepEqual([queued.queued, queued.host], [true, 'desk'])
   assert.equal((await L('host.list')).queued.length, 1)
+  await P('notify.post', { name: 'alpha', message: 'while the desk was away' })
   desk = await Frontend.start(deskProfile)
   D = desk.rpc.bind(desk)
+  // Back, the desk shows what it missed.
+  await until(async () => (await D('notify.since', {})).notifications.some((note: any) => note.session === `alpha@${home}`) ? true : null,
+    15_000, 'the desk showing the notification it missed')
   // Back, the desk is told the message; epsilon is a shell, so it reaches the desk's agents and is refused there.
   const delivered = await until(async () => {
     const state = await L('host.list')

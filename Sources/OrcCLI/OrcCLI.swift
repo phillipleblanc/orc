@@ -105,12 +105,15 @@ import COrcSupport
                 throw OrcError("Usage: orc host [list|invite|join|name]")
             }
         case "projects", "workspaces":
+            // Another host's projects: a host of this runtime's group, or a Mac Orc views.
+            if let hostName = try value("--host") { RuntimeHost.use(.remote(try await RemoteHosts.named(hostName))) }
             if options.first == "add" {
                 options.removeFirst()
                 let makeDefault = flag("--default")
                 guard options.count == 1, !options[0].hasPrefix("--") else {
-                    throw OrcError("Usage: orc projects add PATH [--default] [--json]")
+                    throw OrcError("Usage: orc projects add PATH [--default] [--host HOST] [--json]")
                 }
+                if makeDefault, RuntimeHost.current.remote != nil { throw OrcError("The default project is this Mac's; it cannot be another host's.") }
                 let project = try await service.registerProject(at: URL(fileURLWithPath: options[0]))
                 if makeDefault { try OrcConfiguration.setDefaultProject("id:" + project.id) }
                 if json { try emit(try JSONSerialization.jsonObject(with: JSONEncoder().encode(project))) }
@@ -147,9 +150,15 @@ import COrcSupport
             let requestedProject = try value("--project")
             let requestedName = try value("--name")
             let customCommand = try value("--command")
+            let hostName = try value("--host")
+            if let hostName {
+                // Another host's projects are its own, so the project is named rather than taken from this Mac's defaults.
+                guard requestedProject != nil else { throw OrcError("Name the project with --project to start a session on \(hostName).") }
+                RuntimeHost.use(.remote(try await RemoteHosts.named(hostName)))
+            }
             let mcp = try value("--mcp").map(SessionService.mcpNames) ?? []
             guard options.count <= 1, options.first?.hasPrefix("--") != true else {
-                throw OrcError("Usage: orc new [codex|claude|pi|durable|agy|terminal] [--name NAME] [--project SELECTOR] [--mcp NAME[,NAME]] [--json]")
+                throw OrcError("Usage: orc new [codex|claude|pi|durable|agy|terminal] [--name NAME] [--project SELECTOR] [--host HOST] [--mcp NAME[,NAME]] [--json]")
             }
             let type: SessionType?
             if let requestedType = options.first {
@@ -166,12 +175,13 @@ import COrcSupport
             let attaching = !json && isatty(STDIN_FILENO) == 1 && isatty(STDOUT_FILENO) == 1
             let created = try await createSession(using: service, type: type, name: requestedName,
                 project: requestedProject, command: customCommand, mcp: mcp, rexTab: attaching ? RexTab.current() : nil)
+            let attachName = hostName.map { "\(created.name)@\($0)" } ?? created.name
             if json { try emit(["handle": created.handle, "name": created.name, "type": created.type, "project": created.project,
-                               "attachCommand": "orc attach \(shellQuote(created.name))"]) }
+                               "attachCommand": "orc attach \(shellQuote(attachName))"]) }
             else {
-                print("Created \(created.name) (\(created.type), \(created.project))\norc attach \(shellQuote(created.name))")
+                print("Created \(created.name) (\(created.type), \(created.project))\norc attach \(shellQuote(attachName))")
                 if isatty(STDIN_FILENO) == 1, isatty(STDOUT_FILENO) == 1 {
-                    try await run(["attach", created.handle])
+                    try await run(hostName.map { ["attach", created.handle, "--host", $0] } ?? ["attach", created.handle])
                 }
             }
         case "history":
@@ -310,8 +320,14 @@ import COrcSupport
             let noSessionSwitch = flag("--no-session-switch")
             // Orc.app names the viewer of each of its terminals and reports what is on screen for it.
             let clientID = try value("--client-id"), viewportOwnership = flag("--viewport-ownership")
-            // A session on another Mac that Orc views, by the name or id its Host menu shows.
-            let host = try value("--host").map(RemoteHosts.load)
+            // A session on another host: a host of this runtime's group (also as NAME@HOST), or a Mac Orc views.
+            var host: RemoteHost? = nil
+            if let name = try value("--host") { host = try await RemoteHosts.named(name) }
+            if host == nil, let selector = options.first, let at = selector.lastIndex(of: "@"), at > selector.startIndex,
+               let group = try await RemoteHosts.group(String(selector[selector.index(after: at)...])) {
+                host = group
+                options[0] = String(selector[..<at])
+            }
             guard options.count <= 1, !json, host == nil || options.count == 1 else {
                 throw OrcError("Usage: orc attach [NAME] [--read-only] [--no-reconnect], or orc attach NAME --host HOST")
             }

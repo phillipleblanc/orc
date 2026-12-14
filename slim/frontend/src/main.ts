@@ -224,6 +224,14 @@ const local = async (method: string, params: Record<string, any>): Promise<any> 
 }
 const group = new Group({
   profile, devices, publicKeyB64: Buffer.from(keypair.publicKey).toString('base64'), local, log,
+  // Another host's session's notification, shown here as SESSION@HOST.
+  inject: (host, note) => {
+    try {
+      notifications.post({ name: note.session ? `${note.session}@${host}` : host, handle: null }, note.message, note.at)
+    } catch (error) {
+      log(`could not show a notification from ${host}: ${(error as Error).message}`)
+    }
+  },
   snapshot: async () => ({
     terminals: (await local('terminal.list', {})).terminals,
     agents: (await local('agent.list', {})).agents,

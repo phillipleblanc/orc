@@ -16,6 +16,7 @@ const RECONNECT_MIN_MS = 1000
 const RECONNECT_MAX_MS = 30_000
 const FORWARD_TIMEOUT_MS = 60_000
 const FAILURES_KEPT = 20
+const NOTES_KEPT = 50
 const HOST_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/
 
 /** What a host shows of itself: the rows its `terminal.list`, `agent.list`, `brief.list` and `repo.list` give. */
@@ -24,6 +25,9 @@ export type HostRows = { terminals: any[]; agents: any[]; briefs: any[]; repos: 
 export type HostRecord = HostRows & { name: string; role: 'primary' | 'member'; online: boolean; lastSeenAt: number | null }
 type Config = { name: string; primary?: { name: string | null; link: string } }
 type Queued = { id: string; host: string; method: string; params: Record<string, any>; queuedAt: number }
+/** A notification a session asked for (`orc notify`), shared with the group. */
+export type SharedNote = { session: string | null; message: string; at: number }
+type Note = { seq: number; from: string; note: SharedNote }
 type Failure = { host: string; method: string; target: string; error: string; at: number }
 type Pending = { resolve: (value: any) => void; reject: (error: Error) => void; timer: NodeJS.Timeout }
 type Member = { emit: (event: Record<string, unknown>) => void; pending: Map<string, Pending>; end: () => void }
@@ -36,6 +40,8 @@ export type GroupOptions = {
   local: (method: string, params: Record<string, any>) => Promise<any>
   /** This runtime's own rows. */
   snapshot: () => Promise<HostRows>
+  /** Shows a notification another host's session asked for. */
+  inject: (host: string, note: SharedNote) => void
   log: (line: string) => void
 }
 
@@ -54,6 +60,12 @@ export class Group extends EventEmitter {
   private records = new Map<string, HostRecord>()
   private outbox: Queued[] = []
   private failures: Failure[] = []
+  // A primary's recent notifications from every host, and its count of them, which members' cursors follow.
+  private notes: Note[] = []
+  private noteSeq = 0
+  // A member's cursor into the primary's notifications, and its own notifications not sent yet.
+  private noteCursor = 0
+  private pendingNotes: SharedNote[] = []
   private own: HostRows = EMPTY_ROWS
   private published = ''
   private publishTimer: NodeJS.Timeout | null = null
@@ -89,6 +101,10 @@ export class Group extends EventEmitter {
     const outbox = await read(this.outboxPath)
     this.outbox = Array.isArray(outbox?.queued) ? outbox.queued : []
     this.failures = Array.isArray(outbox?.failures) ? outbox.failures : []
+    this.notes = Array.isArray(outbox?.notes) ? outbox.notes : []
+    this.noteSeq = Number(outbox?.noteSeq) || 0
+    this.noteCursor = Number(outbox?.noteCursor) || 0
+    this.pendingNotes = Array.isArray(outbox?.pendingNotes) ? outbox.pendingNotes : []
   }
 
   start(): void {
@@ -229,6 +245,56 @@ export class Group extends EventEmitter {
     throw new RpcError('unknown_host', `there is no host ${host} in this group`)
   }
 
+  /**
+   * Where a member reaches its primary directly, for a client of the member to attach there. Other hosts are
+   * reached only through the primary. `known` is false for a name the group does not have.
+   */
+  connection(host: string): Record<string, unknown> {
+    const primary = this.config.primary
+    if (primary && host === primary.name) {
+      const offer = parsePairingLink(primary.link)
+      return { known: true, name: host, endpoint: offer.endpoint, deviceToken: offer.deviceToken, publicKeyB64: offer.publicKeyB64 }
+    }
+    if (!this.knows(host)) return { known: false }
+    if (host === this.name) return { known: true, name: host, error: `${host} is this host` }
+    const through = primary?.name ?? this.name
+    return { known: true, name: host, error: `${host} is reached only through ${through}; attach to its sessions on ${host} or ${through}` }
+  }
+
+  /** Shares a notification this runtime's session asked for with every other host. */
+  share(note: SharedNote): void {
+    if (!this.active) return
+    if (!this.config.primary) return this.record(this.name, note)
+    if (this.client && !this.client.closed) {
+      void this.client.request('host.notify', { note }).catch(() => this.keepNote(note))
+    } else {
+      this.keepNote(note)
+    }
+  }
+
+  private keepNote(note: SharedNote): void {
+    this.pendingNotes = [...this.pendingNotes, note].slice(-NOTES_KEPT)
+    void this.saveOutbox()
+  }
+
+  /** On a primary: keeps a host's notification for members that are away, and tells the others now. */
+  private record(from: string, note: SharedNote): void {
+    const entry: Note = { seq: ++this.noteSeq, from, note }
+    this.notes = [...this.notes, entry].slice(-NOTES_KEPT)
+    void this.saveOutbox()
+    for (const [name, member] of this.members) if (name !== from) member.emit({ type: 'notification', ...entry })
+  }
+
+  /** `host.notify`: a member's session asked for a notification. */
+  notify(params: Record<string, any>, context: CallContext): Record<string, unknown> {
+    const from = this.memberName(context)
+    const note = sharedNote(params.note)
+    if (!note) throw new RpcError('invalid_argument', 'note needs a message')
+    this.options.inject(from, note)
+    this.record(from, note)
+    return {}
+  }
+
   /** Keeps `method` for `host` until it is reachable; for messages, which wait as messages to a busy agent do. */
   async enqueue(host: string, method: string, params: Record<string, any>): Promise<Record<string, unknown>> {
     const entry: Queued = { id: randomUUID(), host, method, params, queuedAt: Date.now() }
@@ -269,6 +335,11 @@ export class Group extends EventEmitter {
     this.options.log(`host ${name} connected`)
     emit({ type: 'hello', name: this.name, member: name, protocol: GROUP_PROTOCOL })
     emit({ type: 'state', hosts: this.statesFor(name) })
+    // What the member missed while away; a cursor from beyond this count is from before a reset, so all of it.
+    const since = Number(params.since) || 0
+    for (const entry of this.notes) {
+      if ((since > this.noteSeq || entry.seq > since) && entry.from !== name) emit({ type: 'notification', ...entry })
+    }
     this.broadcast(name)
     this.changed()
     void this.flush(name)
@@ -358,7 +429,7 @@ export class Group extends EventEmitter {
         this.changed()
         this.scheduleReconnect()
       })
-      client.subscribe('host.link', { name: this.name, protocol: GROUP_PROTOCOL }, (event) => this.onLinkEvent(client, event))
+      client.subscribe('host.link', { name: this.name, protocol: GROUP_PROTOCOL, since: this.noteCursor }, (event) => this.onLinkEvent(client, event))
     } catch (error) {
       this.linkError = `cannot reach the primary: ${(error as Error).message}`
       this.scheduleReconnect()
@@ -377,8 +448,15 @@ export class Group extends EventEmitter {
           void writeJsonFile(this.configPath, this.config)
         }
         this.options.log(`connected to the primary ${event.name}`)
-        void this.publishOwn(true).then(() => this.flush())
+        void this.publishOwn(true).then(() => this.flush()).then(() => this.sendPendingNotes(client))
         return
+      case 'notification': {
+        const note = sharedNote(event.note)
+        if (note) this.options.inject(String(event.from), note)
+        this.noteCursor = Number(event.seq) || this.noteCursor
+        void this.saveOutbox()
+        return
+      }
       case 'state':
         this.records = new Map(list(event.hosts).filter((record: any) => record?.name && record.name !== this.name)
           .map((record: any) => [record.name, { ...EMPTY_ROWS, ...record }]))
@@ -398,6 +476,18 @@ export class Group extends EventEmitter {
         return
       case 'end':
         client.close()
+    }
+  }
+
+  private async sendPendingNotes(client: PeerClient): Promise<void> {
+    while (this.pendingNotes.length && !client.closed) {
+      try {
+        await client.request('host.notify', { note: this.pendingNotes[0] })
+      } catch {
+        return
+      }
+      this.pendingNotes = this.pendingNotes.slice(1)
+      await this.saveOutbox()
     }
   }
 
@@ -469,13 +559,20 @@ export class Group extends EventEmitter {
   }
 
   private saveOutbox(): Promise<void> {
-    return writeJsonFile(this.outboxPath, { queued: this.outbox, failures: this.failures })
+    return writeJsonFile(this.outboxPath, {
+      queued: this.outbox, failures: this.failures, notes: this.notes, noteSeq: this.noteSeq, noteCursor: this.noteCursor, pendingNotes: this.pendingNotes
+    })
   }
 }
 
 /** The session a request is about. */
 function target(params: Record<string, any>): string {
   return String(params.to ?? params.terminal ?? params.name ?? '')
+}
+
+function sharedNote(value: any): SharedNote | null {
+  if (!value || typeof value.message !== 'string' || !value.message) return null
+  return { session: typeof value.session === 'string' ? value.session : null, message: value.message, at: Number(value.at) || Date.now() }
 }
 
 function list(value: unknown): any[] {

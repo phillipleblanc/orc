@@ -448,6 +448,14 @@ member only over that connection.
   the group has none of that name. `agent.send` to a host that is offline returns `{queued, id, host}` and
   waits in `group-outbox.json` until the host is reachable; a forwarded message's `from` names the sender's
   host (`NAME@HOST`), so the agent can answer it.
+- **Attaching:** `host.connection` (`host`), on the local socket, returns where a member reaches its primary
+  directly (`endpoint`, `deviceToken`, `publicKeyB64` from the member's link), for a client of the member to
+  attach to the primary's sessions or create sessions there over its own connection; for another host it
+  returns an `error`, and `known: false` for a name the group lacks.
+- **Notifications:** a session's `notify.post` is shared with the group: a member sends it with `host.notify`
+  (keeping it until it is connected), and the primary keeps the last 50 from every host, numbered, and sends
+  each to the members other than its sender. A member's `host.link` carries `since`, the number of the last one
+  it was sent, and the primary sends it what came after. Each runtime shows another host's as `SESSION@HOST`.
 
 ## Rex
 
