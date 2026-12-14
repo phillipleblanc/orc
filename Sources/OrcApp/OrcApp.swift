@@ -735,7 +735,10 @@ struct CreateSessionView: View {
     var parent: Session? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
+    /// `id:ID` for one of this Mac's projects, or `name:NAME` for a project only other hosts have.
     @State private var workspace = ""
+    /// Where the session runs: empty for this Mac, or another host of its group that has the project.
+    @State private var host = ""
     @State private var agent = "codex"
     @State private var customCommand = ""
     /// The project's optional MCP configs, and those turned on for this agent.
@@ -749,6 +752,24 @@ struct CreateSessionView: View {
     private var fullName: String {
         guard let parent else { return name.trimmingCharacters(in: .whitespacesAndNewlines) }
         return parent.name + "-" + name.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    private var projectName: String? {
+        if workspace.hasPrefix("name:") { return String(workspace.dropFirst(5)) }
+        return model.workspaces.first { "id:" + $0.id == workspace }?.name
+    }
+    /// The other hosts' checkouts of the chosen project, which share its name.
+    private var checkouts: [HostProject] {
+        guard let projectName else { return [] }
+        return model.hostProjects.filter { $0.displayName == projectName && $0.host != nil }
+    }
+    /// Projects only other hosts have.
+    private var elsewhere: [String] {
+        Set(model.hostProjects.compactMap(\.displayName)).subtracting(model.workspaces.map(\.name)).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+    /// The project folder and host the session starts in, once both are chosen.
+    private var target: (worktree: String, host: String?)? {
+        if host.isEmpty { return workspace.hasPrefix("id:") ? (workspace, nil) : nil }
+        return checkouts.first { $0.host == host }.map { ($0.path, host) }
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -766,8 +787,20 @@ struct CreateSessionView: View {
                 Picker("Project", selection: $workspace) {
                     Text("Choose a project").tag("")
                     ForEach(model.workspaces) { Text("\($0.name) — \($0.path)").tag("id:" + $0.id) }
+                    ForEach(elsewhere, id: \.self) { Text($0).tag("name:" + $0) }
                 }
-                Button("Add Project…") { showProject = true }.disabled(creating)
+                .disabled(parent != nil)
+                Button("Add Project…") { showProject = true }.disabled(creating || parent != nil)
+                if !checkouts.isEmpty {
+                    Picker("Host", selection: $host) {
+                        if workspace.hasPrefix("id:") { Text("This Mac").tag("") }
+                        ForEach(checkouts, id: \.host) { project in
+                            Text(project.host! + (project.hostOnline == false ? " — offline" : "")).tag(project.host!)
+                        }
+                    }
+                    .disabled(parent != nil)
+                    .help("Hosts with a checkout of the project")
+                }
                 Picker("Run", selection: $agent) {
                     Text("Pi").tag("pi"); Text("Codex").tag("codex"); Text("Claude Code").tag("claude"); Text("Antigravity").tag("agy")
                     Text("Durable (experimental)").tag("durable")
@@ -798,7 +831,7 @@ struct CreateSessionView: View {
                 Button(creating ? "Creating…" : parent == nil ? "Create Session" : "Create Child") { Task { await create() } }
                     .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
                     .disabled(creating || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                              fullName.utf8.count > 200 || workspace.isEmpty || (agent == "custom" && customCommand.isEmpty))
+                              fullName.utf8.count > 200 || target == nil || (agent == "custom" && customCommand.isEmpty))
             }
         }.padding(24).frame(width: 550)
         .sheet(isPresented: $showProject) {
@@ -822,10 +855,13 @@ struct CreateSessionView: View {
         }
         .onChange(of: workspace) { _, project in
             if !project.isEmpty { error = nil }
+            // This Mac when it has the project; otherwise the first host that does.
+            host = project.hasPrefix("id:") ? "" : checkouts.first?.host ?? ""
         }
-        .task(id: workspace) {
+        .task(id: "\(workspace) \(host)") {
             mcp = []
-            mcpConfigs = workspace.isEmpty ? [] : (try? await model.service.mcpConfigs(worktree: workspace)) ?? []
+            guard let target else { mcpConfigs = []; return }
+            mcpConfigs = (try? await model.service.mcpConfigs(worktree: target.worktree, host: target.host)) ?? []
         }
     }
     func create() async {
@@ -842,8 +878,9 @@ struct CreateSessionView: View {
             } else {
                 sessionName = name
             }
-            let handle = try await model.service.create(name: sessionName, worktree: workspace,
-                command: agent == "custom" ? customCommand : SessionType(rawValue: agent)?.command, mcp: takesMcp ? mcp.sorted() : [])
+            guard let target else { throw OrcError("Choose a project and a host.") }
+            let handle = try await model.service.create(name: sessionName, worktree: target.worktree,
+                command: agent == "custom" ? customCommand : SessionType(rawValue: agent)?.command, mcp: takesMcp ? mcp.sorted() : [], host: target.host)
             await model.refresh(); model.selected = handle; dismiss()
         } catch { self.error = error.localizedDescription }
     }

@@ -99,6 +99,7 @@ public struct HostProject: Decodable, Hashable {
     public let displayName: String?
     public let path: String
     public var host: String? = nil
+    public var hostOnline: Bool? = nil
 }
 
 /// An optional MCP config of a project: `.mcp/NAME.json` and the servers it names, or why it cannot be used.
@@ -168,10 +169,13 @@ public struct SessionService {
         }
         return project
     }
-    public func create(name: String, worktree: String, command: String?, mcp: [String] = []) async throws -> String {
+    /// Starts a session in `worktree`, on this host or on `host` of its group, where `worktree` is that host's
+    /// project folder.
+    public func create(name: String, worktree: String, command: String?, mcp: [String] = [], host: String? = nil) async throws -> String {
         var params: [String: Any] = ["title": try validatedName(name), "worktree": worktree, "clientMutationId": UUID().uuidString]
         if let command, !command.isEmpty { params["command"] = command }
         if !mcp.isEmpty { params["mcp"] = mcp }
+        if let host { params["host"] = host }
         let response = try await RuntimeRPC.call("terminal.create", params, timeout: 60)
         guard let handle = (response["terminal"] as? [String: Any])?["handle"] as? String else {
             throw OrcError("The runtime did not return the created session. Check `orc list` before retrying.")
@@ -187,8 +191,8 @@ public struct SessionService {
         _ = try await RuntimeRPC.call("terminal.markWaiting", ["terminal": handle, "waiting": waiting])
     }
     /// The optional MCP configs of a project (`.mcp/NAME.json`) that an agent can add to its own servers.
-    public func mcpConfigs(worktree: String) async throws -> [McpConfig] {
-        try decode(await RuntimeRPC.call("mcp.list", ["project": worktree])["configs"] ?? [])
+    public func mcpConfigs(worktree: String, host: String? = nil) async throws -> [McpConfig] {
+        try decode(await RuntimeRPC.call("mcp.list", host.map { ["project": worktree, "host": $0] } ?? ["project": worktree])["configs"] ?? [])
     }
     /// The notifications sessions asked Orc to show since `cursor`, and the cursor to ask from next. Without a cursor,
     /// or with one from an earlier frontend, the newest few, which arrived while Orc was closed.
