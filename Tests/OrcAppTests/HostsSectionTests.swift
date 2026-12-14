@@ -18,10 +18,10 @@ final class HostsSectionTests: XCTestCase {
 
     func testHostCommandsRunTheBundledOrcAndLeaveAShell() {
         XCTAssertEqual(HostCommand.add(name: "home-server", ssh: "me@10.0.0.2", address: "10.0.0.2", primary: true).shellCommand(orc: "/Applications/Orc.app/Contents/Resources/orc"),
-                       "/Applications/Orc.app/Contents/Resources/orc host add home-server --primary --ssh me@10.0.0.2 --address 10.0.0.2; exec \"${SHELL:-/bin/sh}\" -l")
+                       "/Applications/Orc.app/Contents/Resources/orc host add home-server --primary --ssh me@10.0.0.2 --address 10.0.0.2; exec $SHELL -l")
         XCTAssertEqual(HostCommand.add(name: "box", ssh: "box", address: "", primary: false).shellCommand(orc: "/Apps/My Orc.app/orc"),
-                       "'/Apps/My Orc.app/orc' host add box; exec \"${SHELL:-/bin/sh}\" -l")
-        XCTAssertEqual(HostCommand.remove(name: "it's").shellCommand(orc: "orc"), "orc host remove 'it'\\''s'; exec \"${SHELL:-/bin/sh}\" -l")
+                       "'/Apps/My Orc.app/orc' host add box; exec $SHELL -l")
+        XCTAssertEqual(HostCommand.remove(name: "it's").shellCommand(orc: "orc"), "orc host remove 'it'\\''s'; exec $SHELL -l")
         XCTAssertEqual(HostCommand.update(name: "box").sessionName, "update-host-box")
     }
 

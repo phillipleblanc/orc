@@ -315,9 +315,10 @@ fn check(options: &mut Args, json: bool) -> Result<()> {
             }
             None => return Err(OrcError::new(format!("{tool} has nothing to sign in to; {}", text(item, "fix")))),
         };
-        // A shell command, so it runs as typed and leaves a shell behind once signed in.
+        // Run by the host's login shell, which may be fish, so in words fish and POSIX shells both read; the shell
+        // stays once signed in.
         let session = format!("sign-in-{}", tool.to_ascii_lowercase().replace(' ', "-"));
-        let mut create = json!({ "name": session, "command": format!("{command}; exec \"${{SHELL:-sh}}\" -l") });
+        let mut create = json!({ "name": session, "command": format!("{command}; exec $SHELL -l") });
         if let Some(host) = &host {
             create["host"] = json!(host);
         }

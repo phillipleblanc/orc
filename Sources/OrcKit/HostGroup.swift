@@ -32,7 +32,8 @@ public enum HostCommand {
     case update(name: String)
     case remove(name: String)
 
-    /// The session's shell command, with `orc` the one at `orc`; a shell stays once the command is done.
+    /// The session's shell command, with `orc` the one at `orc`; a shell stays once the command is done. The login
+    /// shell runs it, so it is in words fish and POSIX shells both read.
     public func shellCommand(orc: String) -> String {
         var words = [orc, "host"]
         switch self {
@@ -44,7 +45,7 @@ public enum HostCommand {
         case let .update(name): words += ["update", name]
         case let .remove(name): words += ["remove", name]
         }
-        return words.map(Self.quoted).joined(separator: " ") + "; exec \"${SHELL:-/bin/sh}\" -l"
+        return words.map(Self.quoted).joined(separator: " ") + "; exec $SHELL -l"
     }
 
     /// The session's name.
