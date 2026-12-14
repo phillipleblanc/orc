@@ -574,7 +574,13 @@ impl Attach<'_> {
                 }
             }
             opcode::RESIZED | opcode::METADATA => {}
-            opcode::ERROR => return Err(OrcError::new("The runtime reported a terminal stream error.")),
+            opcode::ERROR => {
+                let reason = serde_json::from_slice::<Value>(&frame.payload).ok().and_then(|error| error.get("message").and_then(Value::as_str).map(str::to_string));
+                return Err(OrcError::new(match reason {
+                    Some(reason) => format!("The runtime reported a terminal stream error: {reason}."),
+                    None => "The runtime reported a terminal stream error.".into(),
+                }));
+            }
             opcode::INPUT_REFUSED => self.note("The runtime refused terminal input."),
             opcode::PROGRAM_STATUS => {
                 let status: Value = serde_json::from_slice(&frame.payload)?;
