@@ -280,3 +280,46 @@ test('a desktop attaches to any host\'s terminal through its own runtime, which 
   await until(async () => onLaptop.error(4), 10_000, 'the refusal while the desk is away')
   assert.equal(onLaptop.error(4).code, 'offline')
 })
+
+test('a phone paired with the primary lists every host\'s sessions and views a member\'s terminal, sized for the phone', async (t) => {
+  const profiles = await Promise.all([makeProfile(), makeProfile()])
+  t.after(() => Promise.all(profiles.map(destroyProfile)))
+  const [primary, laptop] = await Promise.all(profiles.map((profile) => Frontend.start(profile)))
+  t.after(() => Promise.all([primary, laptop].map((frontend) => frontend.kill('SIGKILL'))))
+  const P: Rpc = primary.rpc.bind(primary), L: Rpc = laptop.rpc.bind(laptop)
+  await P('host.rename', { name: 'home' })
+  const { link } = await P('host.invite', { name: 'laptop', address: '127.0.0.1' })
+  assert.equal((await L('host.join', { link, name: 'laptop' })).connected, true)
+  await L('terminal.create', { name: 'phoned', argv: ['/bin/sh', '-c', 'while read -r line; do stty size; done'], cols: 80, rows: 24 })
+  await until(async () => (await listed(P)).phoned?.online, 15_000, 'the primary listing the laptop\'s session')
+
+  const phone = await connectWithGrant(P, 'mobile')
+  t.after(() => phone.close())
+  const frames: TerminalFrame[] = []
+  phone.onFrame = (frame) => frames.push(frame)
+  const { terminals } = await phone.request('terminal.list', { hosts: true })
+  const row = terminals.find((terminal: any) => terminal.title === 'phoned')
+  assert.equal(row.host, 'laptop')
+
+  const client = { id: 'phone-1', type: 'mobile' }
+  const view = phone.stream('terminal.subscribe', { terminal: row.handle, client, viewport: { cols: 46, rows: 30 }, capabilities: { terminalBinaryStream: 1 } })
+  const subscribed = await view.next((event) => event.type === 'subscribed', 15_000)
+  assert.equal(typeof subscribed.streamId, 'number')
+  assert.deepEqual([subscribed.cols, subscribed.rows], [46, 30])
+  const streamFrames = () => frames.filter((frame) => frame.streamId === subscribed.streamId)
+  await until(async () => streamFrames().some((frame) => frame.opcode === Opcode.SnapshotEnd), 10_000, 'the snapshot')
+  assert.equal(JSON.parse(streamFrames()[0].payload.toString('utf8')).kind, 'scrollback')
+  const output = () => streamFrames().filter((frame) => frame.opcode === Opcode.Output).map((frame) => frame.payload.toString('utf8')).join('')
+  await phone.request('terminal.send', { terminal: row.handle, text: 'size', enter: true, client })
+  await until(async () => output().includes('30 46'), 10_000, 'the laptop\'s PTY at the phone\'s size', output)
+
+  // The phone's new size follows it to the laptop.
+  assert.equal((await phone.request('terminal.updateViewport', { terminal: row.handle, client, viewport: { cols: 60, rows: 20 } })).updated, true)
+  await until(async () => streamFrames().some((frame) => frame.opcode === Opcode.Resized && JSON.parse(frame.payload.toString('utf8')).cols === 60), 10_000, 'a resized frame')
+  await phone.request('terminal.send', { terminal: row.handle, text: 'size', enter: true, client })
+  await until(async () => output().includes('20 60'), 10_000, 'the laptop\'s PTY after refitting', output)
+
+  // Leaving ends the relayed view.
+  assert.equal((await phone.request('terminal.unsubscribe', { subscriptionId: `${row.handle}:phone-1` })).unsubscribed, true)
+  await assert.rejects(phone.request('terminal.updateViewport', { terminal: row.handle, client, viewport: { cols: 50, rows: 20 } }), /no terminal/)
+})

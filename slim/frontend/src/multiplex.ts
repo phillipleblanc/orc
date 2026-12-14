@@ -1,8 +1,9 @@
 import type { AgentDirectory } from './agents.ts'
+import { phoneStream, phoneViewport } from './mobile-terminal.ts'
 import { viewedRecords } from './program-status.ts'
 import type { SessionStore } from './session-store.ts'
 import type { Subscriber, TerminalSession } from './terminal-session.ts'
-import type { Size, TerminalSizes } from './terminal-sizes.ts'
+import { phoneViewer, type Size, type TerminalSizes } from './terminal-sizes.ts'
 import type { StreamingHandler } from './websocket-server.ts'
 import { encodeFrame, jsonPayload, Opcode, textPayloads, type TerminalFrame } from './terminal-frames.ts'
 import type { RelayStream, TerminalRelay } from './terminal-relay.ts'
@@ -28,6 +29,10 @@ type Stream = {
 frames with the records a terminal attached to the session shows (`viewedRecords`), whole, when it subscribes and
 whenever they change.
  *
+ * A subscription whose client is `mobile` is a phone's, which another host's runtime relays: it is sized for the
+ * phone's `viewport` and gets `terminal.subscribe`'s frames (see `phoneStream`); its ClaimViewport carries the phone's
+ * new viewport.
+ *
  * With `relay`, a subscription to another host's session (`NAME@HOST`, or a handle or name only that host has) is
  * passed to that host, and its frames and events come back under the subscription's own stream id.
  */
@@ -35,6 +40,7 @@ export function terminalMultiplex(store: SessionStore, sizes: TerminalSizes, age
   return (_params, context, emit) => new Promise<void>((resolve) => {
     const streams = new Map<number, Stream>()
     const relayed = new Map<number, { remote: RelayStream; stopFrames: () => void }>()
+    const phones = new Map<number, () => void>()
     const send = (opcode: number, streamId: number, seq: number, payload?: Uint8Array) => context.sendBinary(encodeFrame(opcode, streamId, seq, payload))
     const device = context.device.name
     const resized = (streamId: number, stream: Pick<Stream, 'session' | 'viewer' | 'followsOwnership'>, cols: number, rows: number) => {
@@ -78,7 +84,7 @@ export function terminalMultiplex(store: SessionStore, sizes: TerminalSizes, age
         capabilities?: { viewportOwnership?: unknown; programStatus?: unknown } }
       try { request = JSON.parse(frame.payload.toString('utf8')) } catch { return }
       const streamId = Number(request.streamId)
-      if (!Number.isInteger(streamId) || streamId <= 0 || streams.has(streamId) || relayed.has(streamId)) return
+      if (!Number.isInteger(streamId) || streamId <= 0 || streams.has(streamId) || relayed.has(streamId) || phones.has(streamId)) return
       const target = typeof request.terminal === 'string' ? request.terminal : ''
       let session = target ? store.get(target) : undefined
       const route = !session && relay ? relay.route(target) : null
@@ -89,6 +95,7 @@ export function terminalMultiplex(store: SessionStore, sizes: TerminalSizes, age
         return
       }
       const clientId = typeof request.client?.id === 'string' && request.client.id ? request.client.id : null
+      if (request.client?.type === 'mobile') return servePhone(streamId, session, clientId ?? String(streamId), request.viewport)
       const followsOwnership = clientId !== null && request.capabilities?.viewportOwnership === 1
       const viewer = clientId ?? `${context.connectionId}:${streamId}`
       let subscribed = false
@@ -144,6 +151,41 @@ export function terminalMultiplex(store: SessionStore, sizes: TerminalSizes, age
       if (streams.get(streamId) === stream) sendStatus(streamId, stream)
     }
 
+    const servePhone = (streamId: number, session: TerminalSession, clientId: string, viewport: unknown) => {
+      const viewer = phoneViewer(context.connectionId, session.handle, clientId)
+      const finish = () => {
+        const stop = phones.get(streamId)
+        if (!stop) return
+        phones.delete(streamId)
+        stop()
+      }
+      const stopStream = phoneStream(session, sizes, viewer, phoneViewport(viewport), (opcode, seq, payload) => send(opcode, streamId, seq, payload),
+        (event) => emit({ ...event, streamId, terminal: session.handle }), () => {
+          emit({ type: 'end', streamId, terminal: session.handle })
+          finish()
+        })
+      const stopFrames = context.onFrames(streamId, (frame) => {
+        switch (frame.opcode) {
+          case Opcode.Input:
+            session.input(Buffer.from(frame.payload))
+            break
+          case Opcode.ClaimViewport: {
+            // Only a phone already viewing the terminal refits it, as with `terminal.updateViewport`.
+            const size = phoneViewport(parseObject(frame.payload))
+            if (size && sizes.viewing(session, viewer)) void sizes.phoneFit(session, viewer, size).catch(() => {})
+            break
+          }
+          case Opcode.Unsubscribe:
+            finish()
+            break
+        }
+      })
+      phones.set(streamId, () => {
+        stopFrames()
+        stopStream()
+      })
+    }
+
     const relayTo = (streamId: number, host: string, request: Record<string, unknown>) => {
       const finish = () => {
         const entry = relayed.get(streamId)
@@ -190,6 +232,10 @@ export function terminalMultiplex(store: SessionStore, sizes: TerminalSizes, age
       sizes.off('owner', ownerChanged)
       agents.off('change', statusChanged)
       for (const streamId of [...streams.keys()]) stop(streamId)
+      for (const [streamId, stopPhone] of [...phones]) {
+        phones.delete(streamId)
+        stopPhone()
+      }
       resolve()
     })
     emit({ type: 'ready' })

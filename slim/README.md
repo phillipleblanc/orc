@@ -459,7 +459,10 @@ member only over that connection.
   handle or name only one other host has) is relayed: a member subscribes on its primary's multiplex over its
   link, and the primary subscribes on a multiplex the member serves over the same connection, whose events the
   member sends with `host.stream`. A member's subscriptions take stream ids below 2^31 and the primary's take
-  ids from 2^31 up. Frames and events come back under the client's own stream id; a stream whose host goes away
+  ids from 2^31 up. A phone's `terminal.subscribe` for another host's terminal is relayed the same way, as a
+  Subscribe whose client `type` is `mobile`, with the phone's `viewport`: the host that runs the terminal sizes
+  it for the phone and sends `terminal.subscribe`'s frames, and the phone's `terminal.updateViewport` follows as
+  a ClaimViewport frame carrying the new viewport. Frames and events come back under the client's own stream id; a stream whose host goes away
   ends with an `offline` Error frame, and a subscription to a host that is unreachable is refused with one.
   `host.connection` (`host`), on the local socket, says whether the group has the host (`known`), and for a
   member's primary, where the member reaches it (`endpoint`, `deviceToken`, `publicKeyB64` from its link).

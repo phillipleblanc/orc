@@ -3,16 +3,22 @@ import { DurableChat, statusText } from './durable-chat.ts'
 import { TerminalView } from './terminal-view.ts'
 
 type ProgramRecord = { id: string; state: string; kind?: string; progress?: number; title?: string; msg?: string }
-type TerminalRow = {
+/** Where a row of a group's listing runs, and whether that host is reachable now. */
+type HostFields = { host?: string; hostOnline?: boolean; hostLastSeenAt?: number }
+type TerminalRow = HostFields & {
   handle: string; title: string; worktreeId: string; worktreePath: string; connected: boolean; agentIdentity: string | null
   programStatus?: { state: string; records: ProgramRecord[] }
 }
-type AgentRow = { name: string; agent: string; state: string; since: number; dialog?: unknown }
-type BriefRow = { name: string; brief: { headline: string; now: string; needsYou: string | null } | null; generatedAt: number | null }
-type RepoRow = { id: string; displayName: string }
+type AgentRow = HostFields & { name: string; agent: string; state: string; since: number; dialog?: unknown }
+type BriefRow = HostFields & { name: string; brief: { headline: string; now: string; needsYou: string | null } | null; generatedAt: number | null }
+type RepoRow = HostFields & { id: string; displayName: string }
 type Status = 'needs-you' | 'working' | 'idle' | 'ended'
 type Session = {
+  /** What the page and the runtime call it: its name, or NAME@HOST on another host of the computer's group. */
+  key: string
   name: string; handle: string; project: string; agent: string | null; status: Status; connected: boolean
+  /** The other host it runs on, and when that host was last heard from while it is offline. */
+  host: string | null; offline: boolean; lastSeen: number | null
   headline: string; now: string; question: string | null
   /** The question is its brief's, which its person can clear. */
   clearable: boolean
@@ -121,14 +127,15 @@ async function refresh(): Promise<void> {
   if (!init) return
   const generation = ++refreshes
   try {
+    // Every host's, when the computer is in a group of hosts.
     const [terminals, agents, briefs, repos] = await Promise.all([
-      bridge!.request<{ terminals: TerminalRow[] }>('terminal.list', {}),
-      bridge!.request<{ agents: AgentRow[] }>('agent.list').catch(() => ({ agents: [] })),
-      bridge!.request<{ briefs: BriefRow[] }>('brief.list').catch(() => ({ briefs: [] })),
-      bridge!.request<{ repos: RepoRow[] }>('repo.list').catch(() => ({ repos: [] }))
+      bridge!.request<{ terminals: TerminalRow[]; host?: string }>('terminal.list', { hosts: true }),
+      bridge!.request<{ agents: AgentRow[] }>('agent.list', { hosts: true }).catch(() => ({ agents: [] })),
+      bridge!.request<{ briefs: BriefRow[] }>('brief.list', { hosts: true }).catch(() => ({ briefs: [] })),
+      bridge!.request<{ repos: RepoRow[] }>('repo.list', { hosts: true }).catch(() => ({ repos: [] }))
     ])
     if (generation !== refreshes) return
-    sessions = describe(terminals.terminals, agents.agents, briefs.briefs, repos.repos)
+    sessions = describe(terminals.host ?? null, terminals.terminals, agents.agents, briefs.briefs, repos.repos)
     loadError = null
   } catch (error) {
     if (generation !== refreshes) return
@@ -138,13 +145,18 @@ async function refresh(): Promise<void> {
   if (document.visibilityState === 'visible') pollTimer = window.setTimeout(() => void refresh(), POLL_MS)
 }
 
-function describe(terminals: TerminalRow[], agents: AgentRow[], briefs: BriefRow[], repos: RepoRow[]): Session[] {
-  const agentOf = new Map(agents.map((agent) => [agent.name, agent]))
-  const briefOf = new Map(briefs.map((brief) => [brief.name, brief]))
-  const repoName = new Map(repos.map((repo) => [repo.id, repo.displayName]))
+/** The sessions of `terminals`, with their agents, briefs and projects; `own` names the computer's host in its group. */
+function describe(own: string | null, terminals: TerminalRow[], agents: AgentRow[], briefs: BriefRow[], repos: RepoRow[]): Session[] {
+  const other = (row: HostFields) => row.host && row.host !== own ? row.host : null
+  const keyOf = (name: string, row: HostFields) => { const host = other(row); return host ? `${name}@${host}` : name }
+  const agentOf = new Map(agents.map((agent) => [keyOf(agent.name, agent), agent]))
+  const briefOf = new Map(briefs.map((brief) => [keyOf(brief.name, brief), brief]))
+  // A project's id is its host's own; projects of the same name on different hosts are one project here.
+  const repoName = new Map(repos.map((repo) => [`${repo.host ?? ''}\0${repo.id}`, repo.displayName]))
   return terminals.map((row) => {
-    const agent = agentOf.get(row.title)
-    const record = briefOf.get(row.title)
+    const key = keyOf(row.title, row)
+    const agent = agentOf.get(key)
+    const record = briefOf.get(key)
     const brief = record?.brief ?? null
     // A brief's question counts only if it was written after the agent last changed state, so an answered one does not linger.
     const asks = brief?.needsYou && agent && (record?.generatedAt ?? 0) >= agent.since ? brief.needsYou : null
@@ -155,9 +167,11 @@ function describe(terminals: TerminalRow[], agents: AgentRow[], briefs: BriefRow
       : agent?.state === 'working' || program === 'working' ? 'working'
       : asks ? 'needs-you' : 'idle'
     const repoId = row.worktreeId.split('::')[0]
+    const offline = row.hostOnline === false
     return {
-      name: row.title, handle: row.handle, connected: row.connected, status,
-      project: repoId === 'local' ? folderName(row.worktreePath) : repoName.get(repoId) ?? folderName(row.worktreePath),
+      key, name: row.title, handle: row.handle, connected: row.connected, status,
+      host: other(row), offline, lastSeen: offline ? row.hostLastSeenAt ?? null : null,
+      project: repoId === 'local' ? folderName(row.worktreePath) : repoName.get(`${row.host ?? ''}\0${repoId}`) ?? folderName(row.worktreePath),
       agent: agent?.agent ?? row.agentIdentity,
       headline: brief?.headline ?? '', now: brief?.now ?? '',
       question: permission ? 'Waiting for your permission' : asks,
@@ -184,6 +198,17 @@ function programText(status: { state: string; records: ProgramRecord[] }): strin
 
 function folderName(path: string): string {
   return path.split('/').filter(Boolean).at(-1) ?? path
+}
+
+/** "5 min ago", "3 h ago", "2 days ago". */
+function ago(at: number | null): string {
+  if (!at) return 'a while ago'
+  const minutes = Math.max(0, Math.round((Date.now() - at) / 60_000))
+  if (minutes < 1) return 'just now'
+  if (minutes < 60) return `${minutes} min ago`
+  const hours = Math.round(minutes / 60)
+  if (hours < 48) return `${hours} h ago`
+  return `${Math.round(hours / 24)} days ago`
 }
 
 // Rendering.
@@ -221,7 +246,7 @@ function update(): void {
   if (count) count.textContent = sessions ? `${sessions.length} ${sessions.length === 1 ? 'session' : 'sessions'}` : ''
   const screen = app.querySelector<HTMLElement>('.session-screen')
   const shown = view.kind === 'session' ? view.name : null
-  if (screen && shown) fillSession(screen, sessions?.find((session) => session.name === shown))
+  if (screen && shown) fillSession(screen, sessions?.find((session) => session.key === shown))
   if (!painted && (sessions || loadError || view.kind !== 'home')) {
     painted = true
     requestAnimationFrame(() => bridge!.notify('painted'))
@@ -260,7 +285,7 @@ function sessionList(): HTMLElement[] {
 
 function byStatus(a: Session, b: Session): number {
   const order: Status[] = ['needs-you', 'working', 'idle', 'ended']
-  return order.indexOf(a.status) - order.indexOf(b.status) || a.name.localeCompare(b.name)
+  return order.indexOf(a.status) - order.indexOf(b.status) || a.key.localeCompare(b.key)
 }
 
 function group(title: string, members: Session[], kind = ''): HTMLElement {
@@ -268,21 +293,23 @@ function group(title: string, members: Session[], kind = ''): HTMLElement {
 }
 
 function sessionRow(session: Session): HTMLElement {
-  const detail = session.question ?? (session.headline || (session.connected ? session.program : null) || STATUS_TEXT[session.status])
-  const selected = view.kind === 'session' && view.name === session.name
-  const row = el('button', { class: `row ${session.status}${selected ? ' selected' : ''}`, type: 'button' },
+  const detail = session.offline ? `${session.host} is offline · last heard from ${ago(session.lastSeen)}`
+    : session.question ?? (session.headline || (session.connected ? session.program : null) || STATUS_TEXT[session.status])
+  const selected = view.kind === 'session' && view.name === session.key
+  const row = el('button', { class: `row ${session.status}${session.offline ? ' offline' : ''}${selected ? ' selected' : ''}`, type: 'button' },
     el('span', { class: 'dot', 'aria-label': STATUS_TEXT[session.status] }),
     el('span', { class: 'row-text' },
-      el('span', { class: 'row-title' }, el('span', { class: 'name' }, session.name), session.agent ? el('span', { class: 'badge' }, session.agent) : null),
+      el('span', { class: 'row-title' }, el('span', { class: 'name' }, session.name), session.agent ? el('span', { class: 'badge' }, session.agent) : null,
+        session.host ? el('span', { class: 'host-tag', 'aria-label': `on ${session.host}` }, session.host) : null),
       el('span', { class: 'row-detail' }, detail)))
-  row.addEventListener('click', () => open(session.name))
+  row.addEventListener('click', () => open(session.key))
   if (!session.clearable) return row
   // A button cannot hold another, so Clear sits over the row's corner.
   return el('div', { class: 'row-item' }, row, clearButton(session), clearError(session))
 }
 
 function clearButton(session: Session): HTMLElement {
-  const busy = clearing.has(session.name)
+  const busy = clearing.has(session.key)
   const button = el('button', { type: 'button', class: 'clear', 'aria-label': `Clear ${session.name}’s question` }, busy ? 'Clearing…' : 'Clear') as HTMLButtonElement
   button.disabled = busy
   button.addEventListener('click', () => void clearQuestion(session))
@@ -290,24 +317,24 @@ function clearButton(session: Session): HTMLElement {
 }
 
 function clearError(session: Session): HTMLElement | null {
-  const failure = clearFailures.get(session.name)
+  const failure = clearFailures.get(session.key)
   return failure && failure.question === session.question ? el('p', { class: 'clear-error' }, `Could not clear the question: ${failure.message}`) : null
 }
 
 /** Marks a brief's question read, as Orc's Session Overview does: the brief drops it, and later briefs do not ask it again. */
 async function clearQuestion(session: Session): Promise<void> {
   const question = session.question
-  if (!question || clearing.has(session.name)) return
-  clearing.add(session.name)
-  clearFailures.delete(session.name)
+  if (!question || clearing.has(session.key)) return
+  clearing.add(session.key)
+  clearFailures.delete(session.key)
   update()
   try {
-    await bridge!.request('brief.dismiss', { name: session.name, question })
+    await bridge!.request('brief.dismiss', { name: session.key, question })
     await refresh()
   } catch (failure) {
-    clearFailures.set(session.name, { question, message: failure instanceof Error ? failure.message : String(failure) })
+    clearFailures.set(session.key, { question, message: failure instanceof Error ? failure.message : String(failure) })
   } finally {
-    clearing.delete(session.name)
+    clearing.delete(session.key)
     update()
   }
 }
@@ -356,16 +383,27 @@ function fillSession(screen: HTMLElement, session: Session | undefined): void {
     }
     return
   }
-  const durable = session.agent === 'durable' && session.connected
+  if (session.offline) {
+    closeTerminal()
+    closeChat()
+    modes.hidden = true
+    screen.dataset.mode = 'terminal'
+    subtitle.textContent = [session.agent, `${session.host} offline`].filter(Boolean).join(' · ')
+    slot.replaceChildren(el('div', { class: 'empty' }, el('p', {}, `${session.host} is offline.`),
+      el('p', { class: 'hint' }, `Orc last heard from it ${ago(session.lastSeen)}. ${session.agent ? 'A message to it waits until it is back.' : 'Its terminal shows again when it is back.'}`)))
+    return
+  }
+  // A durable agent's chat comes from its own host, so another host's shows its terminal.
+  const durable = session.agent === 'durable' && session.connected && !session.host
   const mode = durable && chatShown ? 'chat' : 'terminal'
   screen.dataset.mode = mode
   modes.hidden = !durable
   for (const button of modes.querySelectorAll('button')) button.setAttribute('aria-selected', String(button.dataset.mode === mode))
   if (!durable) closeChat()
-  else if (chatName !== session.name) {
+  else if (chatName !== session.key) {
     closeChat()
     chat = new DurableChat(bridge!, session.name)
-    chatName = session.name
+    chatName = session.key
     chat.onStatus = (status) => {
       if (screen.dataset.mode === 'chat') subtitle.textContent = `${session.agent} · ${statusText(status)}`
     }
@@ -378,7 +416,7 @@ function fillSession(screen: HTMLElement, session: Session | undefined): void {
     subtitle.textContent = `${session.agent} · ${statusText(chat!.status)}`
     return
   }
-  subtitle.textContent = [session.agent, session.question ? STATUS_TEXT[session.status] : session.program ?? STATUS_TEXT[session.status]].filter(Boolean).join(' · ')
+  subtitle.textContent = [session.host, session.agent, session.question ? STATUS_TEXT[session.status] : session.program ?? STATUS_TEXT[session.status]].filter(Boolean).join(' · ')
   screen.dataset.status = session.status
   const items = [session.question ? el('div', { class: 'question' }, el('p', {}, session.question), session.clearable ? clearButton(session) : null) : null,
     session.clearable ? clearError(session) : null,
@@ -386,10 +424,10 @@ function fillSession(screen: HTMLElement, session: Session | undefined): void {
     session.now ? el('p', { class: 'now' }, session.now) : null].filter((item): item is HTMLElement => item !== null)
   brief.hidden = items.length === 0
   brief.replaceChildren(...items)
-  if (terminalName !== session.name || !terminal) {
+  if (terminalName !== session.key || !terminal) {
     closeTerminal()
     terminal = new TerminalView(bridge!, session.handle)
-    terminalName = session.name
+    terminalName = session.key
     slot.replaceChildren(terminal.element)
     terminal.onState = (state) => slot.classList.toggle('connecting', state !== 'live')
     terminal.mount()
@@ -432,12 +470,12 @@ function composer(): HTMLElement {
   const submit = async () => {
     const text = input.value.trim()
     const shown = view.kind === 'session' ? view.name : null
-    const session = sessions?.find((candidate) => candidate.name === shown)
+    const session = sessions?.find((candidate) => candidate.key === shown)
     if (!text || !session || send.disabled) return
     send.disabled = true
     error.hidden = true
     try {
-      if (session.agent) await bridge!.request('agent.send', { to: session.name, text })
+      if (session.agent) await bridge!.request('agent.send', { to: session.key, text })
       else await bridge!.request('terminal.send', { terminal: session.handle, text, enter: true, client: CLIENT })
       input.value = ''
       grow()

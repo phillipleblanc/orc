@@ -229,7 +229,8 @@ const ownerHandlers: Handlers = {
     return { providers: await usage.read(refresh) }
   }
 }
-const mobileTerminal = mobileTerminalMethods(store, subscriptions, sizes)
+// Created before the group, which relays phones' subscriptions to other hosts' terminals once it is.
+const mobileTerminal = mobileTerminalMethods(store, subscriptions, sizes, () => group.terminalRoutes)
 const clientEvents = clientEventMethods(catalog, subscriptions)
 // A durable agent session's worker socket, which chat views reach through the chat server or the WebSocket.
 const durableSocketOf = (name: string) => {
