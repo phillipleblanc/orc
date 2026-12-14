@@ -128,8 +128,20 @@ public struct NotificationCursor: Codable, Equatable {
     public init(runtimeId: String, latest: Int) { self.runtimeId = runtimeId; self.latest = latest }
 }
 
+/// The rows another host's session last showed the group, for while that host is away.
+public struct LastScreen: Decodable, Equatable, Sendable {
+    public let rows: [String]
+    /// When it was taken, in Unix milliseconds.
+    public let at: Double?
+    public var takenAt: Date? { at.map { Date(timeIntervalSince1970: $0 / 1000) } }
+}
+
 public struct SessionService {
     public init() {}
+    /// The last screen the group saw of `session`, which runs on another host.
+    public func lastScreen(_ session: Session) async throws -> LastScreen {
+        try decode(await LocalRPC.call("terminal.lastScreen", ["terminal": session.address]))
+    }
     /// This runtime's sessions, or with `hosts` every host's in its group, where only another host's carry `host`.
     public func list(hosts: Bool = false) async throws -> SessionListing {
         let listing: SessionListing = try decode(await LocalRPC.call("terminal.list", hosts ? ["limit": 10000, "hosts": true] : ["limit": 10000]))

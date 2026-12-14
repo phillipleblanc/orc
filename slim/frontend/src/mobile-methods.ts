@@ -13,6 +13,7 @@ export const MOBILE_METHODS = new Set([
   'session.tabs.unsubscribe',
   'session.tabs.activate',
   'terminal.list',
+  'terminal.lastScreen',
   'terminal.subscribe',
   'terminal.unsubscribe',
   'terminal.send',

@@ -281,6 +281,28 @@ test('a desktop attaches to any host\'s terminal through its own runtime, which 
   assert.equal(onLaptop.error(4).code, 'offline')
 })
 
+test('an offline host\'s sessions keep the last screen the group saw of them', async (t) => {
+  const profiles = await Promise.all([makeProfile(), makeProfile()])
+  t.after(() => Promise.all(profiles.map(destroyProfile)))
+  const [primary, desk] = await Promise.all(profiles.map((profile) => Frontend.start(profile)))
+  t.after(() => Promise.all([primary, desk].map((frontend) => frontend.kill('SIGKILL'))))
+  const P: Rpc = primary.rpc.bind(primary), D: Rpc = desk.rpc.bind(desk)
+  await D('terminal.create', { name: 'far', argv: ['/bin/sh', '-c', 'printf "last words\\n"; exec cat'], cols: 80, rows: 24 })
+  await until(async () => (await D('terminal.read', { terminal: 'far' })).read.lines.some((line: string) => line.includes('last words')), 10_000, 'far printing')
+  const { link } = await P('host.invite', { name: 'desk', address: '127.0.0.1' })
+  await D('host.join', { link, name: 'desk' })
+  await until(async () => (await listed(P)).far?.online, 15_000, 'the primary listing the desk\'s session')
+  const seen = await until(async () => P('terminal.lastScreen', { terminal: 'far@desk' }).catch(() => null), 10_000, 'the desk\'s screen')
+  assert.equal(seen.host, 'desk')
+  assert.deepEqual(seen.rows, ['last words'])
+  assert.equal(typeof seen.at, 'number')
+
+  await desk.kill('SIGKILL')
+  await until(async () => (await listed(P)).far?.online === false ? true : null, 15_000, 'the primary seeing the desk offline')
+  assert.deepEqual(await P('terminal.lastScreen', { terminal: 'far' }), seen)
+  await assert.rejects(P('terminal.lastScreen', { terminal: 'nowhere@desk' }), /no screen of nowhere@desk/)
+})
+
 test('a phone paired with the primary lists every host\'s sessions and views a member\'s terminal, sized for the phone', async (t) => {
   const profiles = await Promise.all([makeProfile(), makeProfile()])
   t.after(() => Promise.all(profiles.map(destroyProfile)))

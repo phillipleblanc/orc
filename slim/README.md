@@ -455,6 +455,9 @@ member only over that connection.
   waits in `group-outbox.json` until the host is reachable; a forwarded message's `from` names the sender's
   host (`NAME@HOST`), so the agent can answer it. `host.call` (`host`, `method`, `params`), for the owner,
   forwards any request to the host and returns its result.
+- **Last screens:** every host shares each session's visible rows with the group, taken at most every 30 s.
+  `terminal.lastScreen` (`terminal`) returns another host's session's last shared `rows` and when they were
+  taken (`at`, Unix ms), online or not; phones may call it.
 - **Attaching:** a `terminal.multiplex` Subscribe for another host's terminal (`NAME@HOST`, `HANDLE@HOST`, or a
   handle or name only one other host has) is relayed: a member subscribes on its primary's multiplex over its
   link, and the primary subscribes on a multiplex the member serves over the same connection, whose events the

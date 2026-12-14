@@ -650,8 +650,7 @@ struct SessionWindow: View {
                                    description: Text("Orc is reconnecting to the session runtime."))
         case .offline(let session):
             if let host = session.host, session.hostOnline == false {
-                ContentUnavailableView("\(host) Is Offline", systemImage: "bolt.horizontal.circle",
-                                       description: Text("\(session.name) runs on \(host), which this Mac last heard from \(session.hostLastSeen.map { $0.formatted(.relative(presentation: .named)) } ?? "a while ago"). Orc shows it again when \(host) is back."))
+                OfflineSessionView(session: session, host: host, theme: theme)
             } else {
                 ContentUnavailableView("Session Offline", systemImage: "bolt.horizontal.circle",
                                        description: Text("\(session.name) is not connected. Orc reconnects when it is available."))

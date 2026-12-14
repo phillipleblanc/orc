@@ -82,6 +82,7 @@ export function addressedHandlers(group: Group, raw: Handlers, isLocal: (target:
       return result
     }
   }
+  wrapped['terminal.lastScreen'] = (params) => group.lastScreen(String(params.terminal ?? ''))
   for (const [method, kind] of Object.entries(LISTS)) {
     const handler = raw[method]
     if (!handler) continue

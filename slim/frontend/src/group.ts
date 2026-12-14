@@ -21,7 +21,8 @@ const NOTES_KEPT = 50
 const HOST_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/
 
 /** What a host shows of itself: the rows its `terminal.list`, `agent.list`, `brief.list` and `repo.list` give. */
-export type HostRows = { terminals: any[]; agents: any[]; briefs: any[]; repos: any[] }
+/** A host's lists, and `screens`: each terminal's visible rows (`terminal`, `rows`, `at`), shown while the host is away. */
+export type HostRows = { terminals: any[]; agents: any[]; briefs: any[]; repos: any[]; screens: any[] }
 /** Another host's last known state, and whether it is reachable now. */
 export type HostRecord = HostRows & { name: string; role: 'primary' | 'member'; online: boolean; lastSeenAt: number | null; version?: string }
 type Config = { name: string; primary?: { name: string | null; link: string } }
@@ -57,7 +58,7 @@ export type GroupOptions = {
   terminals?: StreamingHandler
 }
 
-const EMPTY_ROWS: HostRows = { terminals: [], agents: [], briefs: [], repos: [] }
+const EMPTY_ROWS: HostRows = { terminals: [], agents: [], briefs: [], repos: [], screens: [] }
 
 /**
  * The runtimes this one shares sessions with. One of them, the primary, holds the group's state; each member
@@ -176,6 +177,16 @@ export class Group extends EventEmitter {
   /** The other hosts whose last known sessions include one named or with the handle `target`. */
   hostsWith(target: string): string[] {
     return [...this.records.values()].filter((record) => record.terminals.some((row) => row.title === target || row.handle === target)).map((record) => record.name)
+  }
+
+  /** `terminal.lastScreen`: the rows another host's session last showed the group, and when. */
+  lastScreen(target: string): Record<string, unknown> {
+    const route = this.terminalRoutes.route(target)
+    const record = route?.host ? this.records.get(route.host) : undefined
+    const row = record?.terminals.find((terminal) => terminal.title === route!.terminal || terminal.handle === route!.terminal)
+    const screen = row && record!.screens.find((entry) => entry?.terminal === row.handle)
+    if (!screen) throw new RpcError('not_found', `there is no screen of ${target} from another host`)
+    return { host: record!.name, name: row.title, handle: row.handle, rows: list(screen.rows), at: Number(screen.at) || null }
   }
 
   /** How `terminal.multiplex` reaches another host's terminals: a member through its primary, the primary over a member's link. */
@@ -454,7 +465,7 @@ export class Group extends EventEmitter {
     const rows = params.rows ?? {}
     this.records.set(name, {
       name, role: 'member', online: this.members.has(name), lastSeenAt: Date.now(), version: this.records.get(name)?.version,
-      terminals: list(rows.terminals), agents: list(rows.agents), briefs: list(rows.briefs), repos: list(rows.repos)
+      terminals: list(rows.terminals), agents: list(rows.agents), briefs: list(rows.briefs), repos: list(rows.repos), screens: list(rows.screens)
     })
     this.broadcast(name)
     this.changed()

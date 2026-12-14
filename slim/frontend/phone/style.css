@@ -271,6 +271,11 @@ button { cursor: pointer; }
   overflow: hidden;
 }
 .terminal-slot .empty { color: #8d97a5; }
+.terminal-slot:has(.last-screen) { display: flex; flex-direction: column; }
+.terminal-slot:has(.last-screen) .empty { padding-bottom: 12px; }
+.last-screen { flex: 1; min-height: 0; padding: 0 12px 12px; overflow: auto; }
+.last-screen .hint { margin: 0 0 6px; color: #8d97a5; }
+.last-screen pre { margin: 0; font: 12px/1.35 ui-monospace, Menlo, monospace; color: #c3cad3; opacity: 0.8; white-space: pre; }
 .terminal-slot.connecting::after {
   content: 'Connecting…';
   position: absolute;

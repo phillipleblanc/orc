@@ -253,6 +253,20 @@ const local = async (method: string, params: Record<string, any>, origin?: strin
   if (!handler) throw new RpcError('method_not_found', `Unknown method: ${method}`)
   return handler(params, origin ? { ...groupContext, origin } : groupContext)
 }
+// Each session's visible rows, which the group shows while this host is away. Taken at most every 30 s, since
+// a program's screen changes far more often than the rest of what a host shares.
+let screens: { at: number; rows: Record<string, unknown>[] } = { at: 0, rows: [] }
+async function groupScreens(): Promise<Record<string, unknown>[]> {
+  if (Date.now() - screens.at < 30_000) return screens.rows
+  const at = Date.now()
+  const rows = await Promise.all(store.list().map(async (session) => {
+    const text = await session.screenText().catch(() => [] as string[])
+    while (text.length && !text[text.length - 1].trim()) text.pop()
+    return { terminal: session.handle, rows: text, at }
+  }))
+  screens = { at, rows }
+  return rows
+}
 const group = new Group({
   profile, devices, publicKeyB64: Buffer.from(keypair.publicKey).toString('base64'), local, log, version: VERSION,
   terminals: terminalMultiplex(store, sizes, agents),
@@ -269,7 +283,8 @@ const group = new Group({
     terminals: (await local('terminal.list', {})).terminals,
     agents: (await local('agent.list', {})).agents,
     briefs: (await local('brief.list', {})).briefs,
-    repos: (await local('repo.list', {})).repos
+    repos: (await local('repo.list', {})).repos,
+    screens: await groupScreens()
   })
 })
 await group.load()

@@ -367,6 +367,9 @@ function modeButton(label: string, mode: 'chat' | 'terminal'): HTMLElement {
  * Shows the session once it is known: a durable agent's chat, or the terminal with the session's status and brief. A
  * terminal is open only while shown, since a phone viewing it sizes the session to the phone.
  */
+/** The last screens of offline hosts' sessions, asked for once while the host is away; null while asking. */
+const lastScreens = new Map<string, { rows: string[]; at: number | null } | null>()
+
 function fillSession(screen: HTMLElement, session: Session | undefined): void {
   const subtitle = screen.querySelector<HTMLElement>('.subtitle')!
   const slot = screen.querySelector<HTMLElement>('.terminal-slot')!
@@ -389,10 +392,18 @@ function fillSession(screen: HTMLElement, session: Session | undefined): void {
     modes.hidden = true
     screen.dataset.mode = 'terminal'
     subtitle.textContent = [session.agent, `${session.host} offline`].filter(Boolean).join(' · ')
+    const last = lastScreens.get(session.key)
+    if (last === undefined) {
+      lastScreens.set(session.key, null)
+      bridge!.request('terminal.lastScreen', { terminal: session.key }).then(
+        (result: any) => { lastScreens.set(session.key, { rows: result.rows ?? [], at: result.at ?? null }); render() }, () => {})
+    }
     slot.replaceChildren(el('div', { class: 'empty' }, el('p', {}, `${session.host} is offline.`),
-      el('p', { class: 'hint' }, `Orc last heard from it ${ago(session.lastSeen)}. ${session.agent ? 'A message to it waits until it is back.' : 'Its terminal shows again when it is back.'}`)))
+      el('p', { class: 'hint' }, `Orc last heard from it ${ago(session.lastSeen)}. ${session.agent ? 'A message to it waits until it is back.' : 'Its terminal shows again when it is back.'}`)),
+      ...(last?.rows.length ? [el('div', { class: 'last-screen' }, el('p', { class: 'hint' }, `Last screen, ${ago(last.at)}`), el('pre', {}, last.rows.join('\n')))] : []))
     return
   }
+  lastScreens.delete(session.key)
   // A durable agent's chat comes from its own host, so another host's shows its terminal.
   const durable = session.agent === 'durable' && session.connected && !session.host
   const mode = durable && chatShown ? 'chat' : 'terminal'
