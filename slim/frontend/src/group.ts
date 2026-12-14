@@ -13,6 +13,11 @@ import type { StreamContext, StreamingHandler } from './websocket-server.ts'
 /** The version of the conversation between a group's primary and its members. Both sides must speak the same. */
 export const GROUP_PROTOCOL = 1
 const PUBLISH_MS = 3000
+/**
+ * Requests that change the rows a host publishes. A host runs one forwarded to it and publishes before it answers,
+ * so the asker's next list already shows the change.
+ */
+const CHANGES_ROWS = new Set(['terminal.create', 'terminal.close', 'terminal.rename', 'terminal.restart', 'agent.spawn', 'repo.add'])
 const RECONNECT_MIN_MS = 1000
 const RECONNECT_MAX_MS = 30_000
 const FORWARD_TIMEOUT_MS = 60_000
@@ -490,8 +495,15 @@ export class Group extends EventEmitter {
     const host = String(params.host ?? '')
     const method = String(params.method ?? '')
     const forwarded = params.params && typeof params.params === 'object' ? params.params : {}
-    if (host === this.name) return this.options.local(method, forwarded, from)
+    if (host === this.name) return this.answer(method, forwarded, from)
     return this.forward(host, method, forwarded, from)
+  }
+
+  /** Runs a request another host forwarded to this one. */
+  private async answer(method: string, params: Record<string, any>, origin: string): Promise<any> {
+    const result = await this.options.local(method, params, origin)
+    if (CHANGES_ROWS.has(method)) await this.publishOwn(false)
+    return result
   }
 
   private memberName(context: CallContext): string {
@@ -603,7 +615,7 @@ export class Group extends EventEmitter {
         if (this.outbox.length) void this.flush()
         return
       case 'request':
-        void this.options.local(String(event.method), event.params ?? {}, typeof event.origin === 'string' && event.origin ? event.origin : this.config.primary?.name ?? 'primary').then(
+        void this.answer(String(event.method), event.params ?? {}, typeof event.origin === 'string' && event.origin ? event.origin : this.config.primary?.name ?? 'primary').then(
           (result) => client.request('host.reply', { id: event.id, ok: true, result }),
           (error) => client.request('host.reply', { id: event.id, ok: false, error: { code: (error as RpcError).code ?? 'internal_error', message: (error as Error).message } })
         ).catch(() => {})

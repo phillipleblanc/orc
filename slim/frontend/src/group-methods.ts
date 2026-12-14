@@ -9,6 +9,8 @@ const ADDRESSED: Record<string, string> = {
   'agent.send': 'to', 'agent.status': 'name', 'agent.wait': 'name',
   'brief.refresh': 'name', 'brief.dismiss': 'name', 'pr.watch': 'name', 'pr.unwatch': 'name', 'pr.resolve': 'name'
 }
+/** Methods whose answer describes the agent, which in a group names its host, as `agent.list` does. */
+const DESCRIBES_AGENT = new Set(['agent.status', 'agent.wait'])
 /** Methods that make something on the host their `host` parameter names, or act on a command running there. */
 const ON_HOST = ['terminal.create', 'agent.spawn', 'repo.add', 'mcp.list', 'exec.write', 'exec.read', 'host.readiness']
 /** Lists that include every host's rows when asked with `hosts: true`. */
@@ -35,20 +37,24 @@ export function addressedHandlers(group: Group, raw: Handlers, isLocal: (target:
   for (const [method, key] of Object.entries(ADDRESSED)) {
     const handler = raw[method]
     if (!handler) continue
-    wrapped[method] = (params, context) => {
+    // The host the session runs on, absent for this one, and the request for that host.
+    const where = (params: Record<string, any>): [string | undefined, Record<string, any>] => {
       const value = params[key]
-      if (!group.active || typeof value !== 'string') return handler(params, context)
       const at = value.lastIndexOf('@')
       if (at > 0 && group.knows(value.slice(at + 1))) {
         const host = value.slice(at + 1)
-        const named = { ...params, [key]: value.slice(0, at) }
-        return host === group.name ? handler(named, context) : send(host, method, named)
+        return [host === group.name ? undefined : host, { ...params, [key]: value.slice(0, at) }]
       }
-      if (isLocal(value)) return handler(params, context)
+      if (isLocal(value)) return [undefined, params]
       const hosts = group.hostsWith(value)
-      if (hosts.length === 1) return send(hosts[0], method, params)
       if (hosts.length > 1) throw new RpcError('ambiguous', `${value} runs on more than one host; name one of ${hosts.map((host) => `${value}@${host}`).join(', ')}`)
-      return handler(params, context)
+      return [hosts[0], params]
+    }
+    wrapped[method] = async (params, context) => {
+      if (!group.active || typeof params[key] !== 'string') return handler(params, context)
+      const [host, request] = where(params)
+      const result = host ? await send(host, method, request) : await handler(request, context)
+      return DESCRIBES_AGENT.has(method) && result && typeof result === 'object' ? { ...result, host: host ?? group.name } : result
     }
   }
   for (const method of ON_HOST) {

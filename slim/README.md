@@ -453,8 +453,10 @@ member only over that connection.
   `host`. Forwarded requests fail with `offline` when the host cannot be reached now and `unknown_host` when
   the group has none of that name. `agent.send` to a host that is offline returns `{queued, id, host}` and
   waits in `group-outbox.json` until the host is reachable; a forwarded message's `from` names the sender's
-  host (`NAME@HOST`), so the agent can answer it. `host.call` (`host`, `method`, `params`), for the owner,
-  forwards any request to the host and returns its result.
+  host (`NAME@HOST`), so the agent can answer it. In a group, `agent.status` and `agent.wait` name the agent's
+  `host`. A host that runs a forwarded `terminal.create`, `terminal.close`, `terminal.rename`, `terminal.restart`,
+  `agent.spawn` or `repo.add` publishes its rows before it answers, so the asker's next list shows the change.
+  `host.call` (`host`, `method`, `params`), for the owner, forwards any request to the host and returns its result.
 - **Last screens:** every host shares each session's visible rows with the group, taken at most every 30 s.
   `terminal.lastScreen` (`terminal`) returns another host's session's last shared `rows` and when they were
   taken (`at`, Unix ms), online or not; phones may call it.

@@ -96,9 +96,17 @@ test('runtimes in a group list each other\'s sessions, forward requests by host,
   assert.deepEqual(await L('host.connection', { host: 'desk' }), { known: true, name: 'desk' })
   assert.deepEqual(await P('host.connection', { host: 'laptop' }), { known: true, name: 'laptop' })
   assert.deepEqual(await L('host.connection', { host: 'nowhere' }), { known: false })
-  // Closing by host ends the session there.
+  // Closing by host ends the session there, and the asker's next list no longer has it.
   await P('terminal.close', { terminal: 'beta@laptop' })
+  assert.equal((await listed(P)).beta, undefined)
   await until(async () => (await L('terminal.list')).terminals.length === 0, 10_000, 'beta closed on the laptop')
+  await L('terminal.close', { terminal: `delta@${home}` })
+  assert.deepEqual((await L('terminal.list', { hosts: true })).terminals.filter((row: any) => row.title === 'delta').map((row: any) => row.host), ['desk'])
+  // An agent's status names its host, here and from another host.
+  await L('agent.spawn', { agent: 'durable', name: 'worker', cwd: laptopProfile, args: ['--faux'] })
+  assert.equal((await L('agent.status', { name: 'worker' })).host, 'laptop')
+  assert.equal((await P('agent.status', { name: 'worker@laptop' })).host, 'laptop')
+  await L('terminal.close', { terminal: 'worker' })
   await assert.rejects(L('terminal.send', { terminal: 'alpha@nowhere', text: 'x' }), /no session|not found|unknown/i)
 
   // A host that goes away keeps its sessions in the others' lists, offline, and a message to it waits.
