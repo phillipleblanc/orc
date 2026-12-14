@@ -213,7 +213,7 @@ export class Group extends EventEmitter {
         const channel = new RelayChannel((frame) => client.sendBinary(frame), (id, handler) => client.onFrames(id, handler), FORWARD_STREAMS)
         this.terminalsVia = { client, channel }
         client.subscribe('terminal.multiplex', {}, (event) => {
-          if (event?.type === 'end' || event?.type === 'error') channel.close({ code: 'offline', message: `the connection to ${primary.name ?? 'the primary'} closed` })
+          if (event?.type === 'error' || (event?.type === 'end' && event.streamId === undefined)) channel.close({ code: 'offline', message: `the connection to ${primary.name ?? 'the primary'} closed` })
           else channel.event(event ?? {})
         })
       }

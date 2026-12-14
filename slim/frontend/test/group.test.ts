@@ -253,6 +253,18 @@ test('a desktop attaches to any host\'s terminal through its own runtime, which 
   await until(async () => onLaptop.text(2).includes('one hop'), 10_000, 'the primary\'s terminal echoing')
   assert.equal(onLaptop.text(1).includes('one hop'), false, 'each stream shows only its own terminal')
 
+  // A terminal that exits ends its own stream only; the others, and new ones, carry on.
+  await P('terminal.create', { name: 'brief', argv: ['/bin/sh', '-c', 'read line'], cols: 80, rows: 24 })
+  onLaptop.subscribe(5, 'brief@home')
+  await onLaptop.events.next((event) => event.type === 'subscribed' && event.streamId === 5, 15_000)
+  onLaptop.type(5, 'bye\r')
+  await onLaptop.events.next((event) => event.type === 'end' && event.streamId === 5, 15_000)
+  onLaptop.type(2, 'still here\r')
+  await until(async () => onLaptop.text(2).includes('still here'), 10_000, 'the primary\'s terminal echoing after another ended', () => onLaptop.text(2))
+  onLaptop.subscribe(6, here)
+  await onLaptop.events.next((event) => event.type === 'subscribed' && event.streamId === 6, 15_000)
+  assert.equal(onLaptop.error(2), undefined)
+
   // From the primary: a member's terminal, over the member's own connection.
   const onPrimary = await multiplexOn(P)
   t.after(() => onPrimary.client.close())

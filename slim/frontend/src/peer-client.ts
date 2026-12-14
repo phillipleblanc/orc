@@ -51,7 +51,8 @@ export class PeerClient {
       const stream = this.streams.get(message.id)
       if (stream) {
         if (!message.ok) return stream({ type: 'error', error: message.error })
-        if (message.result?.type === 'end') this.streams.delete(message.id)
+        // A multiplex's `end` that names a `streamId` ends that subscription only.
+        if (message.result?.type === 'end' && message.result.streamId === undefined) this.streams.delete(message.id)
         return stream(message.result)
       }
       const waiter = this.pending.get(message.id)
