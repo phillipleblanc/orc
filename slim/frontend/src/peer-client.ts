@@ -20,9 +20,14 @@ export function parsePairingLink(link: string): PairingOffer {
 
 const HANDSHAKE_TIMEOUT_MS = 10_000
 
+/** How often a connection checks that the other runtime still answers, and how long it may go without an answer. */
+export type Liveness = { pingMs: number; silentMs: number }
+const LIVENESS: Liveness = { pingMs: 15_000, silentMs: 45_000 }
+
 /**
  * A connection to another runtime's WebSocket as one of its devices: the E2EE v1 handshake, JSON requests and
- * streams. Requests in flight fail when the connection closes.
+ * streams. Requests in flight fail when the connection closes. A connection whose other runtime stops answering its
+ * pings closes, though that runtime's own messages may still arrive.
  */
 export class PeerClient {
   private readonly socket: WebSocket
@@ -33,11 +38,23 @@ export class PeerClient {
   private readonly frameHandlers = new Map<number, (frame: TerminalFrame) => void>()
   private readonly closeHandlers: (() => void)[] = []
   private closedFlag = false
+  private readonly liveness: NodeJS.Timeout
 
-  private constructor(socket: WebSocket, channel: E2EEChannel, token: string) {
+  private constructor(socket: WebSocket, channel: E2EEChannel, token: string, liveness: Liveness) {
     this.socket = socket
     this.channel = channel
     this.token = token
+    let answered = Date.now()
+    let buffered = 0
+    socket.on('pong', () => { answered = Date.now() })
+    this.liveness = setInterval(() => {
+      // A large message still leaving holds the ping behind it.
+      if (socket.bufferedAmount < buffered) answered = Date.now()
+      buffered = socket.bufferedAmount
+      if (Date.now() - answered > liveness.silentMs) return socket.terminate()
+      if (socket.readyState === WebSocket.OPEN) socket.ping()
+    }, liveness.pingMs)
+    this.liveness.unref()
     socket.on('message', (data: Buffer, isBinary: boolean) => {
       if (isBinary) {
         const frame = decodeFrame(channel.open(data) ?? Buffer.alloc(0))
@@ -64,6 +81,7 @@ export class PeerClient {
     })
     socket.on('close', () => {
       this.closedFlag = true
+      clearInterval(this.liveness)
       for (const [id, waiter] of this.pending) {
         clearTimeout(waiter.timer)
         waiter.reject(new RpcError('offline', 'the connection to the other runtime closed'))
@@ -77,7 +95,7 @@ export class PeerClient {
     })
   }
 
-  static connect(offer: PairingOffer): Promise<PeerClient> {
+  static connect(offer: PairingOffer, liveness = LIVENESS): Promise<PeerClient> {
     return new Promise((resolve, reject) => {
       const socket = new WebSocket(offer.endpoint, { handshakeTimeout: HANDSHAKE_TIMEOUT_MS })
       const keys = nacl.box.keyPair()
@@ -112,7 +130,7 @@ export class PeerClient {
         socket.removeAllListeners('close')
         socket.removeAllListeners('error')
         socket.on('error', () => {})
-        resolve(new PeerClient(socket, channel, offer.deviceToken))
+        resolve(new PeerClient(socket, channel, offer.deviceToken, liveness))
       }
       socket.on('message', onHandshake)
     })
