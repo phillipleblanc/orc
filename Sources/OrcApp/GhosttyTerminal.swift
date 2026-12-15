@@ -265,7 +265,7 @@ import OrcKit
         terminal.setAccessibilityLabel("Terminal — \(session.name)")
         recent.removeAll { $0 == session.handle }
         recent.insert(session.handle, at: 0)
-        container.show(terminal)
+        container.show(terminal, of: session.handle)
         while recent.count > Self.limit, let oldest = recent.last { evict(oldest) }
     }
 
@@ -298,13 +298,20 @@ import OrcKit
 /// session, which another viewer may be sizing.
 final class TerminalContainerView: NSView {
     private weak var shown: GhosttyView?
+    private var shownHandle: String?
 
-    func show(_ terminal: GhosttyView) {
+    /// Shows `terminal`, session `handle`'s. It takes the keyboard when it shows another session than before, or when
+    /// nothing in the window has the keyboard, so it never takes it from the session's quick terminal.
+    func show(_ terminal: GhosttyView, of handle: String) {
         for case let other as GhosttyView in subviews where other !== terminal { other.setShown(false) }
+        let switched = shownHandle != handle
         shown = terminal
+        shownHandle = handle
         terminal.frame = bounds
         terminal.setShown(true)
-        if let window { window.makeFirstResponder(terminal) }
+        if let window, switched || window.firstResponder == nil || window.firstResponder === window {
+            window.makeFirstResponder(terminal)
+        }
     }
 
     override func layout() {
@@ -478,7 +485,8 @@ struct TerminalHost: NSViewRepresentable {
                 self.reportView(.presence)
             }
         }
-        if shown { window.makeFirstResponder(self) }
+        // A session's own terminal takes the keyboard when its container shows it.
+        if shown, !(superview is TerminalContainerView) { window.makeFirstResponder(self) }
         reportView(shown ? .strong : nil)
     }
     func detach() {

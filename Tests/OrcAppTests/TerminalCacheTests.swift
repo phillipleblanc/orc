@@ -86,6 +86,7 @@ final class TerminalCacheTests: XCTestCase {
         XCTAssertFalse(second === first, "the killed terminal must be replaced")
         XCTAssertTrue(first.isDetached)
         XCTAssertFalse(second.isHidden)
+        XCTAssertTrue(window.firstResponder === second, "the new terminal takes the keyboard the killed one had")
         XCTAssertEqual(kill(replacement, 0), 0, "the new terminal runs its command")
 
         // Once the session has ended, its terminal stays as its program left it.
@@ -95,6 +96,50 @@ final class TerminalCacheTests: XCTestCase {
         try await Task.sleep(for: .seconds(1))
         XCTAssertTrue(cache.terminal(for: a.handle) === second)
         XCTAssertEqual(try Self.pids(in: pids).count, 2)
+    }
+
+    /// The shown session's terminal takes the keyboard when another session is shown, and never from the session's
+    /// quick terminal: not when the shown session is shown again, as on each update of it, and not when its terminal
+    /// starts again.
+    @MainActor func testTheSessionsTerminalNeverTakesTheKeyboardFromItsQuickTerminal() async throws {
+        let pids = FileManager.default.temporaryDirectory.appendingPathComponent("orc-reattach-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: pids) }
+        _ = NSApplication.shared
+        let cache = TerminalCache(makeTerminal: { GhosttyView(session: $0, command: Self.recordingPID(to: pids, then: "exec sleep 60")) },
+                                  isRunning: { _ in true })
+        let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 640, height: 400), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 640, height: 400))
+        window.contentView = root
+        cache.container.frame = root.bounds
+        root.addSubview(cache.container)
+        window.orderFront(nil)
+        let a = try session("a"), b = try session("b")
+        let quick = GhosttyView(session: a, command: "sleep 60")
+        defer { quick.detach(); quick.removeFromSuperview(); cache.keep([]); window.close() }
+
+        cache.show(a)
+        let first = try XCTUnwrap(cache.terminal(for: a.handle))
+        XCTAssertTrue(window.firstResponder === first)
+        quick.frame = NSRect(x: 300, y: 20, width: 320, height: 200)
+        root.addSubview(quick)
+        XCTAssertTrue(window.firstResponder === quick, "a new quick terminal takes the keyboard")
+
+        cache.show(a)
+        XCTAssertTrue(window.firstResponder === quick, "showing the session again leaves the keyboard with its quick terminal")
+
+        let started = try await Self.pid(1, in: pids)
+        let pid = try XCTUnwrap(started, "the terminal did not start its command")
+        try await Task.sleep(for: .milliseconds(Int(TerminalCache.reattachAfterMilliseconds) + 200))
+        kill(pid, SIGTERM)
+        let restarted = try await Self.pid(2, in: pids)
+        XCTAssertNotNil(restarted, "the killed terminal did not start again")
+        let second = try XCTUnwrap(cache.terminal(for: a.handle))
+        XCTAssertFalse(second === first)
+        XCTAssertTrue(window.firstResponder === quick, "a terminal started again leaves the keyboard with the quick terminal")
+
+        cache.show(b)
+        XCTAssertTrue(window.firstResponder === cache.terminal(for: b.handle), "showing another session gives its terminal the keyboard")
     }
 
     @MainActor func testATerminalWhoseProgramExitsAtOnceIsNotStartedAgain() async throws {

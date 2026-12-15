@@ -125,9 +125,11 @@ struct DurableChatWebView: NSViewRepresentable {
             return nil
         }
 
-        /// Typing goes to the chat as soon as it shows, as it would to a terminal.
+        /// Typing goes to the chat as soon as it shows, as it would to a terminal, unless the session's quick terminal
+        /// has the keyboard.
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            webView.window?.makeFirstResponder(webView)
+            guard let window = webView.window, !(window.firstResponder is GhosttyView) else { return }
+            window.makeFirstResponder(webView)
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
