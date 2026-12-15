@@ -295,14 +295,12 @@ test('usage is refetched once it is minutes old, backs off after failures, honor
   assert.equal(calls, before + 2)
 })
 
-test('an agent at 0% in every window is left out until it is used', async () => {
-  let codex = [0.4, 0]
+test('a signed-in agent at 0% in every window is shown', async () => {
   const usage = (provider: 'claude' | 'codex' | 'agy', percents: number[]): ProviderUsage => ({
     provider, name: provider, plan: null, status: 'ok', error: null, updatedAt: 0,
     windows: percents.map((usedPercent, index) => ({ kind: index ? 'weekly' : 'session', label: String(index), usedPercent, resetsAt: null, windowMinutes: null }))
   })
-  const service = new UsageService({ claude: async () => usage('claude', [0, 3]), codex: async () => usage('codex', codex), agy: async () => usage('agy', [0, 0]) })
-  assert.deepEqual((await service.read()).map((provider) => provider.provider), ['claude'])
-  codex = [0, 0.6]
-  assert.deepEqual((await service.read('force')).map((provider) => provider.provider), ['claude', 'codex'])
+  const service = new UsageService({ claude: async () => usage('claude', [0, 3]), codex: async () => usage('codex', [0]), agy: async () => usage('agy', [0.4, 0]) })
+  assert.deepEqual((await service.read()).map((provider) => [provider.provider, provider.windows.map((window) => window.usedPercent)]),
+    [['claude', [0, 3]], ['codex', [0]], ['agy', [0.4, 0]]])
 })
