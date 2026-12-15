@@ -40,18 +40,25 @@ final class SessionProjectsTests: XCTestCase {
         XCTAssertEqual(sections.first { $0.project.name == "spiceai" }?.rows.map(\.session.handle).sorted(), ["a", "b"])
     }
 
-    func testAParentAndItsChildrenAreOnOneHost() {
+    func testAChildOnAnotherHostIsUnderItsParent() {
         func named(_ handle: String, _ name: String, host: String?) -> Session {
-            var session = Session(handle: handle, title: name, worktreeId: "p", worktreePath: "/code/project", connected: true,
-                                  writable: true, agentIdentity: nil, incarnationId: nil)
+            let path = host == nil ? "/Users/me/code/spiceai" : "/home/me/src/spiceai"
+            var session = Session(handle: handle, title: name, worktreeId: (host == nil ? "p1::" : "p9::") + path, worktreePath: path,
+                                  connected: true, writable: true, agentIdentity: nil, incarnationId: nil)
             session.host = host
             return session
         }
+        let workspaces = [Workspace(id: "p1::/Users/me/code/spiceai", path: "/Users/me/code/spiceai", displayName: "spiceai", hostId: nil)]
         let parent = named("a", "lead", host: nil), there = named("b", "lead-review", host: "box"), here = named("c", "lead-fix", host: nil)
-        let hierarchy = SessionHierarchy(sessions: [parent, there, here])
-        XCTAssertNil(hierarchy.parent(of: there))
-        XCTAssertEqual(hierarchy.parent(of: here)?.handle, "a")
+        let rows = SessionSidebarOrder().sections(of: [parent, there, here], workspaces: workspaces).flatMap(\.rows)
+        XCTAssertEqual(rows.map(\.session.handle), ["a", "b", "c"])
+        XCTAssertEqual(rows.map(\.parentID), [nil, parent.id, parent.id])
+        // The parent's name on the child's own host wins; a name on two other hosts names no parent.
+        let alsoThere = named("d", "lead", host: "box")
+        XCTAssertEqual(SessionHierarchy(sessions: [parent, alsoThere, there]).parent(of: there)?.handle, "d")
+        let elsewhere = named("e", "lead-review", host: "studio")
+        XCTAssertNil(SessionHierarchy(sessions: [parent, alsoThere, elsewhere]).parent(of: elsewhere))
         // Another host's session of the same name leaves this host's name unique, so it can still have children.
-        XCTAssertTrue(SessionHierarchy(sessions: [parent, named("d", "lead", host: "box")]).canCreateChild(of: parent))
+        XCTAssertTrue(SessionHierarchy(sessions: [parent, alsoThere]).canCreateChild(of: parent))
     }
 }

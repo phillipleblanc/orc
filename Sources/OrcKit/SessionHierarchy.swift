@@ -1,7 +1,8 @@
 import Foundation
 
 /// A one-level view of sessions. The session name is the only grouping
-/// signal; no separate parent metadata needs to be kept in sync with renames. A parent and its children are on one host.
+/// signal; no separate parent metadata needs to be kept in sync with renames. A child's parent is the session of that
+/// name on the child's own host, or else the only session of that name on any host.
 public struct SessionHierarchy {
     public struct Group: Identifiable {
         public let session: Session
@@ -15,6 +16,7 @@ public struct SessionHierarchy {
 
     public init(sessions: [Session]) {
         let byName = Dictionary(grouping: sessions, by: { Self.key($0.name, $0.host) })
+        let onAnyHost = Dictionary(grouping: sessions, by: \.name)
         uniqueNames = Set(byName.compactMap { $0.value.count == 1 ? $0.key : nil })
         let ordered = sessions.enumerated().sorted {
             if $0.element.name.count != $1.element.name.count {
@@ -27,7 +29,7 @@ public struct SessionHierarchy {
             var prefix = session.name
             while let hyphen = prefix.range(of: "-", options: .backwards) {
                 prefix = String(prefix[..<hyphen.lowerBound])
-                guard let candidates = byName[Self.key(prefix, session.host)], candidates.count == 1,
+                guard let candidates = byName[Self.key(prefix, session.host)] ?? onAnyHost[prefix], candidates.count == 1,
                       let candidate = candidates.first,
                       session.name.count > candidate.name.count + 1,
                       parents[candidate.handle] == nil else { continue }
