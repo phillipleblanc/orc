@@ -94,7 +94,7 @@ final class QuickTerminalTests: XCTestCase {
         #!/bin/sh
         [ "$1" = -t ] || exit 2
         if [ "$2" = offline ]; then echo "ssh: connect to host offline port 22: Operation timed out" >&2; touch \(shellQuote(failed.path)); exit 255; fi
-        [ "$2" = zephyrus ] && SHELL=\(shellQuote(shell.path)) exec /bin/sh -c "$3"
+        [ "$2" = studio ] && SHELL=\(shellQuote(shell.path)) exec /bin/sh -c "$3"
 
         """.utf8).write(to: bin.appendingPathComponent("ssh"))
         for script in [shell, bin.appendingPathComponent("ssh")] {
@@ -105,7 +105,7 @@ final class QuickTerminalTests: XCTestCase {
         defer { if let path { setenv("PATH", path, 1) } else { unsetenv("PATH") } }
 
         let quick = QuickTerminals()
-        let agent = try session("agent", cwd: folder.path, host: "zephyrus"), away = try session("away", host: "offline")
+        let agent = try session("agent", cwd: folder.path, host: "studio"), away = try session("away", host: "offline")
         var windows: [NSWindow] = []
         defer { quick.keep([]); windows.forEach { $0.close() } }
         for session in [agent, away] {
