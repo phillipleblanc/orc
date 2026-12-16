@@ -6,6 +6,7 @@ import type { Subscriber, TerminalSession } from './terminal-session.ts'
 import { phoneViewer, type Size, type TerminalSizes } from './terminal-sizes.ts'
 import type { StreamingHandler } from './websocket-server.ts'
 import { encodeFrame, jsonPayload, Opcode, textPayloads, type TerminalFrame } from './terminal-frames.ts'
+import { onlyTerminalReplies } from './terminal-replies.ts'
 import type { RelayStream, TerminalRelay } from './terminal-relay.ts'
 
 const MAX_SCROLLBACK_ROWS = 5000
@@ -123,9 +124,14 @@ export function terminalMultiplex(store: SessionStore, sizes: TerminalSizes, age
         const stream = streams.get(streamId)
         if (!stream) return
         switch (slot.opcode) {
-          case Opcode.Input:
-            stream.session.input(Buffer.from(slot.payload))
+          case Opcode.Input: {
+            const input = Buffer.from(slot.payload)
+            // Typing is looking, as with `terminal.send`: it gives the session to this viewer. A terminal answering a
+            // program's query is not typing.
+            if (stream.followsOwnership && !onlyTerminalReplies(input.toString('utf8'))) void sizes.desktopAttention(stream.session, stream.viewer, 'strong').catch(() => {})
+            stream.session.input(input)
             break
+          }
           case Opcode.ClaimViewport: {
             const size = parseSize(slot.payload)
             if (size) void (stream.followsOwnership ? sizes.desktopSize(stream.session, stream.viewer, size) : sizes.legacyClaim(stream.session, stream.viewer, size, device)).catch(() => {})

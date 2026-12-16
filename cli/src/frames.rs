@@ -9,6 +9,7 @@ pub mod opcode {
     pub const SNAPSHOT_END: u8 = 4;
     pub const RESIZED: u8 = 5;
     pub const ERROR: u8 = 6;
+    pub const INPUT: u8 = 7;
     pub const SUBSCRIBE: u8 = 9;
     pub const SNAPSHOT_REQUEST: u8 = 11;
     pub const METADATA: u8 = 12;

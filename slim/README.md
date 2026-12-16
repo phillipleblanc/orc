@@ -355,11 +355,12 @@ person is looking at (`terminal-sizes.ts`).
   with the most recent attention; with none, the PTY keeps its size.
 - **Opting in:** a Subscribe with `capabilities.viewportOwnership: 1` follows this rule (capability
   `orc.viewport-ownership.v1`). Its ClaimViewport (opcode 14) reports its size, which the PTY takes
-  while it owns the session, and a `terminal.send` with `claimViewport` and `viewport` is strong
-  attention with its size. A new viewer starts shown. Other viewers are legacy: each claim is strong
-  attention to a shown viewer at the claimed size, so the last claim wins as before. Text that is only a
-  terminal's replies to a program's queries, or its focus reports, is neither attention nor a claim
-  (`terminal-replies.ts`), since every viewer's terminal sends them.
+  while it owns the session. Text typed in its Input frames (opcode 7) is strong attention, and so is a
+  `terminal.send` with `claimViewport` and `viewport`, with its size. A new viewer starts shown. Other
+  viewers are legacy: each claim is strong attention to a shown viewer at the claimed size, so the last
+  claim wins as before. Text that is only a terminal's replies to a program's queries, or its focus
+  reports, is neither attention nor a claim (`terminal-replies.ts`), since every viewer's terminal sends
+  them.
 - **`terminal.view`** (`terminal`, `client.id`, optional `shown` and `attention`: `strong` or
   `presence`) reports a viewer's state; it may come before the viewer subscribes, and is kept for
   60 seconds without a subscription, or until the session exits. It returns `owner` (whether this

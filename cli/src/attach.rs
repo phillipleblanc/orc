@@ -12,7 +12,6 @@ use crate::term::{self, RawMode, TermEvent, Watcher};
 use crate::util;
 use crate::ws::{Connection, Event};
 use serde_json::{json, Value};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -30,11 +29,8 @@ enum Ev {
     Term(TermEvent),
     Connected(u64, std::result::Result<(Arc<Connection>, Vec<String>), (OrcError, bool)>),
     Ws(u64, Event),
-    InputNote(u64, String),
-    InputFailed(u64, String),
 }
 
-const MAX_INPUT: usize = 256 * 1024;
 const RESET: &str = "\x1b[?2026l\x1b[<u\x1b[=0u\x1b[?2004l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1004l\x1b[0m\x1b[?25h\x1b[?1049l\x1b[=0u\x1b[r\x1b[?6l\x1b[999;1H\r\n";
 
 struct Attach<'a> {
@@ -53,8 +49,6 @@ struct Attach<'a> {
     events: Sender<Ev>,
     generation: u64,
     connection: Option<Arc<Connection>>,
-    input: Option<(Sender<String>, Arc<AtomicBool>)>,
-    queued: Arc<AtomicUsize>,
     stream_id: Option<u32>,
     snapshot: Vec<u8>,
     collecting_snapshot: bool,
@@ -107,8 +101,6 @@ pub fn run(terminal: &Session, relay: Option<&str>, options: Options) -> Result<
         events,
         generation: 0,
         connection: None,
-        input: None,
-        queued: Arc::new(AtomicUsize::new(0)),
         stream_id: None,
         snapshot: Vec::new(),
         collecting_snapshot: false,
@@ -297,7 +289,6 @@ impl Attach<'_> {
                         connection.close();
                         return self.disconnect(Some(error));
                     }
-                    self.start_input(&connection);
                     self.connection = Some(connection);
                     self.snapshot_deadline = Some(Instant::now() + Duration::from_secs(15));
                     self.connected_once = true;
@@ -322,11 +313,6 @@ impl Attach<'_> {
                     }
                 }
             },
-            Ev::InputNote(generation, text) if generation == self.generation => self.note(&text),
-            Ev::InputFailed(generation, message) if generation == self.generation && !self.stopping => {
-                self.note(&format!("Input delivery uncertain; it was not retried. {message}"));
-                self.disconnect(Some(OrcError::new(message)));
-            }
             _ => {}
         }
     }
@@ -400,44 +386,8 @@ impl Attach<'_> {
         });
     }
 
-    /// Sends typed input in order on a thread of its own for the connection.
-    fn start_input(&mut self, connection: &Arc<Connection>) {
-        let (sender, receiver) = mpsc::channel::<String>();
-        let active = Arc::new(AtomicBool::new(true));
-        self.input = Some((sender, active.clone()));
-        let connection = connection.clone();
-        let events = self.events.clone();
-        let generation = self.generation;
-        let queued = self.queued.clone();
-        let handle = self.target();
-        let client = json!({ "id": self.client_id, "type": "desktop" });
-        std::thread::spawn(move || {
-            for text in receiver {
-                queued.fetch_sub(text.len(), Ordering::SeqCst);
-                if !active.load(Ordering::SeqCst) {
-                    continue;
-                }
-                let params = json!({ "terminal": handle, "text": text, "enter": false, "client": client, "viewport": term::viewport(), "claimViewport": true });
-                match connection.request("terminal.send", params, 15) {
-                    Ok(result) => {
-                        let send = result.get("send").unwrap_or(&result);
-                        if send.get("accepted").and_then(Value::as_bool) == Some(false) {
-                            let _ = events.send(Ev::InputNote(
-                                generation,
-                                "Input not accepted: another client may control this session. Close the phone’s live terminal, then retry.".into(),
-                            ));
-                        }
-                    }
-                    Err(error) => {
-                        if active.swap(false, Ordering::SeqCst) {
-                            let _ = events.send(Ev::InputFailed(generation, error.message));
-                        }
-                    }
-                }
-            }
-        });
-    }
-
+    /// Sends typed input on the terminal's stream. Nothing answers it, so keys typed in quick succession do not wait on
+    /// one another over a slow link.
     fn forward_input(&mut self, data: &[u8]) {
         if self.read_only || !self.ready || self.stopping {
             return;
@@ -446,13 +396,9 @@ impl Attach<'_> {
         if text.is_empty() {
             return;
         }
-        if self.queued.load(Ordering::SeqCst) + text.len() > MAX_INPUT {
-            self.note("Input buffer full; detached to avoid losing input silently.");
-            return self.stop(AttachExit::Detached);
-        }
-        if let Some((sender, _)) = &self.input {
-            self.queued.fetch_add(text.len(), Ordering::SeqCst);
-            let _ = sender.send(text);
+        let (Some(connection), Some(stream)) = (self.connection.clone(), self.stream_id) else { return };
+        if let Err(error) = connection.send_frame(&Frame::new(opcode::INPUT, stream, text.into_bytes()).encode()) {
+            self.disconnect(Some(error));
         }
     }
 
@@ -649,9 +595,6 @@ impl Attach<'_> {
     }
 
     fn close_connection(&mut self) {
-        if let Some((_, active)) = self.input.take() {
-            active.store(false, Ordering::SeqCst);
-        }
         if let Some(connection) = self.connection.take() {
             connection.close();
         }

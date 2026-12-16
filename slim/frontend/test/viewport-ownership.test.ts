@@ -280,3 +280,33 @@ test('desktops over the WebSocket: viewers report what is shown, typing takes th
   t.after(() => phone.close())
   await assert.rejects(phone.request('terminal.view', { terminal: terminal.handle, client: { id: 'phone' }, attention: 'strong' }), { code: 'forbidden' })
 })
+
+test('typing in a desktop stream\'s Input frames takes the session, as terminal.send does, and a terminal answering queries does not', async (t) => {
+  const profile = await makeProfile()
+  t.after(() => destroyProfile(profile))
+  const frontend = await Frontend.start(profile)
+  t.after(() => frontend.kill('SIGKILL'))
+  const rpc = frontend.rpc.bind(frontend)
+  const { terminal } = await rpc('terminal.create', { name: 'shared', argv: ['/bin/sh', '-c', 'exec cat'], cols: 80, rows: 24 })
+  const size = async () => { const { info } = await rpc('slim.screen', { terminal: terminal.handle }); return `${info.cols}x${info.rows}` }
+  const mac = await desktop(rpc, 'Mac')
+  const pc = await desktop(rpc, 'EPYC-WINDOWS')
+  t.after(() => { mac.client.close(); pc.client.close() })
+  await rpc('terminal.view', { terminal: terminal.handle, client: { id: 'mac-view' }, shown: true, attention: 'strong' })
+  await mac.subscribe(terminal.handle, 'mac-view', { cols: 100, rows: 40 }, true)
+  await until(async () => (await size()) === '100x40', 5000, 'the Mac viewer’s size')
+  await pc.subscribe(terminal.handle, 'pc-view', { cols: 180, rows: 50 }, true)
+  await sleep(300)
+  assert.equal(await size(), '100x40')
+
+  pc.client.sendFrame(Opcode.Input, 1, Buffer.from('\x1b[?62;22c\x1b[12;40R'))
+  await sleep(300)
+  assert.equal(await size(), '100x40')
+
+  pc.client.sendFrame(Opcode.Input, 1, Buffer.from('typed on the PC'))
+  await until(async () => (await size()) === '180x50', 5000, 'the PC viewer’s size')
+  await until(async () => mac.resized().some((frame) => frame.cols === 180 && frame.owner === false && frame.ownerDevice === 'EPYC-WINDOWS'), 5000,
+    'the Mac’s Resized frame', () => JSON.stringify(mac.resized()))
+  const echoed = () => pc.frames.filter((frame) => frame.opcode === Opcode.Output).map((frame) => frame.payload.toString('utf8')).join('')
+  await until(async () => echoed().includes('typed on the PC'), 5000, 'the typed text echoing', echoed)
+})
